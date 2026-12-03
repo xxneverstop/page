@@ -188,6 +188,9 @@ class ActionJournal:
         return record
 
     def reconcile_record(self, record, persist=False):
+        # 后置条件用的是“动作完成那一刻”的文件哈希。之后若有其他合法编辑
+        # 改了同一文件，旧动作会匹配失败并被判 manual-review；S4 的规则是
+        # 合法后续写入不应要求保留旧动作的哈希。
         phase = str(record.get("phase", ""))
         paths = list(record.get("affected_paths", []))
         current = self._states(paths)

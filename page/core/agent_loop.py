@@ -42,6 +42,8 @@ class AgentLoop:
             dict(getattr(agent, "recovery_decision", {}) or {}),
         )
 
+        # 工具预算按“实际执行次数”计；attempts 还包含 retry 和畸形响应，
+        # 是防止模型空转的独立上限，两者不能合并。
         tool_steps = 0
         attempts = 0
         max_attempts = max(agent.max_steps * 3, agent.max_steps + 4)
@@ -69,6 +71,7 @@ class AgentLoop:
         # tool result, give the model one synthesis-only turn so useful evidence
         # is not discarded just because every tool slot was used.
         while attempts < max_attempts and (tool_steps < agent.max_steps or not finalization_attempted):
+            # 收尾轮只给一次，且本轮再请求工具会被拒绝；它不是第二轮工具预算。
             finalizing = tool_steps >= agent.max_steps
             if finalizing:
                 finalization_attempted = True
@@ -154,6 +157,8 @@ class AgentLoop:
                     "prompt": prompt,
                     "finalization_only": finalizing,
                 })
+            # 恢复状态异常时先落 checkpoint。注意 create_checkpoint 会写入当前
+            # runtime_identity，下一轮重新评估时可能不再 mismatch。
             if prompt_metadata.get("resume_status") == CHECKPOINT_PARTIAL_STALE_STATUS:
                 checkpoint = agent.create_checkpoint(task_state, user_message, trigger="freshness_mismatch")
                 agent.run_store.write_task_state(task_state)
@@ -289,9 +294,12 @@ class AgentLoop:
                 if finalizing:
                     finish_iteration("finalization_tool_rejected", next_step="stop")
                     break
+                # 当前协议一轮只消费一个工具调用；同轮多调用的顺序执行在 S1 改造。
                 tool_steps += 1
                 name = payload.get("name", "")
                 args = payload.get("args", {})
+                # text 协议没有 Provider call_id，兜底 id 只用于本地关联；
+                # native 协议必须使用服务端返回的 call_id。
                 call_id = str(payload.get("call_id") or f"{task_state.run_id}:iteration:{task_state.attempts:04d}:tool:1")
                 task_state.record_tool(name)
                 # 请求事件始终落盘，才能区分"模型请求了工具"和"工具实际执行"；

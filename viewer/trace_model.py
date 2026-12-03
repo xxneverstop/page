@@ -128,13 +128,21 @@ def normalize_events(events, run_id="", state=None, report=None):
         metadata = event.get("prompt_metadata") if isinstance(event.get("prompt_metadata"), dict) else {}
         if attempt is None:
             attempt = _integer(metadata.get("attempts"))
+        # iteration_started 只带单数 attempt，与 task_state.attempts 是同一个轮次计数器。
+        if attempt is None and name == "iteration_started":
+            attempt = _integer(event.get("attempt"))
+        iteration_before = current_iteration
         if explicit_iteration is not None:
             current_iteration = explicit_iteration
         elif attempt is not None:
             current_iteration = attempt
         elif name == "prompt_built" and current_iteration == 0:
             current_iteration = 1
-        elif name == "prompt_built" and previous_name in {"tool_executed", "model_parsed", "iteration_finished"}:
+        elif name == "prompt_built" and previous_name in {
+            "tool_executed", "model_parsed", "iteration_finished", "checkpoint_created",
+        }:
+            # 没有任何轮次标记的旧日志只能靠事件顺序切分；checkpoint_created
+            # 是轮次收尾的最后一类事件，不看它会把下一轮的 prompt_built 挂到上一轮。
             current_iteration += 1
 
         event.setdefault("event_seq", index)
@@ -152,9 +160,12 @@ def normalize_events(events, run_id="", state=None, report=None):
             current_model_request = _text(event.get("model_request_id")) or current_model_request or _model_request_id(run_id, current_iteration)
         if name == "prompt_built" and current_iteration:
             explicit_request = _text(event.get("model_request_id"))
+            # 轮次号刚推进过就是新的一轮，必须换新的请求 ID；旧日志的轮次边界
+            # 之间可能夹着 checkpoint_created，不能靠"上一条事件是谁"来判断。
+            new_turn = iteration_before != current_iteration
             if explicit_request:
                 current_model_request = explicit_request
-            elif not current_model_request or previous_name in {"run_started", "tool_executed", "model_parsed", "iteration_finished", "iteration_started"}:
+            elif new_turn or not current_model_request or previous_name in {"run_started", "iteration_started"}:
                 current_model_request = _model_request_id(run_id, current_iteration)
             event.setdefault("model_request_id", current_model_request)
         elif name == "prompt_rendered" and current_iteration:

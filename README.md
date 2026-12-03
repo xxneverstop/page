@@ -2,6 +2,8 @@
 
 Page 是一个用 Python 实现的本地代码智能体 Agent Harness。它不追求做完整 IDE，而是把模型调用、工具执行、上下文治理、记忆、恢复和运行审计拆成可理解、可测试的最小运行框架。
 
+它同时是一个学习型项目：每个设计都要能指向源码、测试和可复跑的实验工件。后续开发的方向和验收标准见 [Roadmap v2](docs/roadmap/roadmap-v2.md)，设计上参考开源 Agent Harness [Pi](https://github.com/earendil-works/pi) 的做法，取舍见 Roadmap 的[参考 Pi 的范围](docs/roadmap/roadmap-v2.md#参考-pi-的范围)。
+
 ## 它解决什么问题
 
 - 长任务中 Prompt 持续膨胀；
@@ -29,6 +31,8 @@ Page 是一个用 Python 实现的本地代码智能体 Agent Harness。它不�
 - `core/context/` 管理上下文预算、提示前缀和分层记忆。
 - `core/durability/` 保存会话并对账工具动作，`core/recovery/` 根据检查点恢复任务。
 - `core/observability/` 保存运行工件，`page/evaluation/` 提供分层评测。
+
+运行时的总览和每个模块的入口，见 [S1 代码阅读指南](docs/plans/2026-11-25-01-s1-code-reading-guide.md)。
 
 Python 代码可从 `page` 导入公开接口，例如 `from page import Page`。
 
@@ -145,12 +149,14 @@ python scripts/watch_trace.py
 ## 能力边界
 
 - 当前主体是本地单用户 CLI，不是生产级多租户平台；
-- MCP、向量数据库、Web UI 和并行写入型多 Agent 不在当前范围；
+- 上下文预算按字符估算，压缩目前是截断而不是模型生成的摘要；原生工具协议一轮只执行一个工具调用，同轮多个调用会让整轮重试。这两点在 Roadmap 的 S1、S2 中改进；
+- MCP、向量数据库和并行写入型多 Agent 不在当前范围；
 - FakeModel Regression、模块消融和真实模型 Eval 必须分开解释；
-- Shell 的任意外部副作用无法自动证明安全，恢复时可能要求人工复核。
+- 工具审批、路径校验和 Trace 审计不构成安全边界。Shell 的任意外部副作用无法自动证明安全，恢复时可能要求人工复核。
 
 ## 项目导航
 
 - [`page/`](page/)：主运行框架；[`tests/`](tests/)：主项目测试。
 - [`scripts/`](scripts/)：演示与评测命令；[`benchmarks/`](benchmarks/)：固定任务与归档结果。
+- [Roadmap v2](docs/roadmap/roadmap-v2.md)：开发方向、各阶段验收标准和参考 Pi 的范围。
 - [文档索引](docs/README.md)：架构、演示材料与开发记录。

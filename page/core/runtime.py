@@ -301,6 +301,8 @@ class Page:
     def record_native_tool_observation(self, call_id, name, content, is_error=False):
         if self.tool_protocol != "native":
             return
+        # 当前一轮只有一个调用，所以这里是替换而非追加；
+        # 支持同轮多调用时必须改成按调用顺序累积。
         state = self.session.setdefault("native_tool_state", {})
         state["observations"] = [
             ToolObservation(
@@ -682,7 +684,7 @@ class Page:
 
     def repeated_tool_call(self, name, args):
         # agent 很常见的一种坏循环，是在没有新信息的情况下反复发起同一调用。
-        # 这里提前挡掉最简单的这种循环。
+        # 这里只比对最近两条记录，能挡住 A,A，但挡不住 A,B,A 交替重复。
         tool_events = [item for item in self.session["history"] if item["role"] == "tool"]
         if len(tool_events) < 2:
             return False
@@ -856,6 +858,8 @@ class Page:
     def parse_model_response(self, raw):
         if not isinstance(raw, ModelResponse):
             return self.parse(raw)
+        # 当前原生路径只支持一轮一个工具调用；多调用会让整轮进入 retry，
+        # 而不是部分执行。S1 要在这里放开有界、可配对的多调用。
         if len(raw.tool_calls) > 1:
             return "retry", self.retry_notice("parallel tool calls are not supported")
         if raw.tool_calls:

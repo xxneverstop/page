@@ -439,9 +439,6 @@ def main(argv=None):
     host = getattr(agent.model_client, "host", getattr(agent.model_client, "base_url", getattr(args, "host", DEFAULT_OLLAMA_HOST)))
     print(build_welcome(agent, model=model, host=host))
 
-    # 提示符缩写，避免过长。
-    short_model = model[:12] if len(model) > 12 else model
-
     if args.prompt:
         # one-shot 模式：只跑一次 ask，不进入 REPL 循环。
         prompt = " ".join(args.prompt).strip()
@@ -458,7 +455,7 @@ def main(argv=None):
         # 交互模式：每次读取一条用户输入，交给同一个 agent，
         # 因此 session history 和 working memory 会跨轮延续。
         try:
-            user_input = input(f"\npage[{short_model}]> ").strip()
+            user_input = input(f"\npage[{model}]> ").strip()
         except (EOFError, KeyboardInterrupt):
             print("")
             return 0

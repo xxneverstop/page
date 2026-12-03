@@ -71,6 +71,8 @@ class ToolExecutor:
                 ),
             )
 
+        # 只有会产生副作用的工具进入 journal。preflight 刻意放在参数校验之前，
+        # 由它依据历史动作决定“跳过、重试还是人工复核”。
         journaled = name in {"write_file", "patch_file", "run_shell"}
         preflight = agent.action_journal.preflight(name, args) if journaled else None
         if preflight and preflight["decision"] == "skip":
@@ -134,6 +136,9 @@ class ToolExecutor:
 
         if agent.repeated_tool_call(name, args):
             if name == "read_file":
+                # 命中重复读取时直接复用 history 正文，但 source_hash 是“现在”算的。
+                # 文件若在这期间被改过，正文和 hash 描述的不是同一版本，下一轮的
+                # 过期过滤会把旧内容误判为仍然有效。
                 cached = next(
                     (
                         item.get("content", "")

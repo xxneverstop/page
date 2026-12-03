@@ -352,6 +352,64 @@ def test_normalize_explicit_iteration_resets_legacy_model_association():
     ]
 
 
+def test_legacy_turns_separated_by_checkpoint_get_their_own_model_request():
+    # 真实旧日志的形态：轮次之间夹着 checkpoint_created，且 iteration_started 只带 attempt。
+    result = build_inspection("run_legacy", [
+        {"event": "run_started"},
+        {"event": "recovery_reconciled"},
+        {"event": "iteration_started", "attempt": 1},
+        {"event": "prompt_built", "prompt_metadata": _context(100, 10)},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_1", "trigger": "freshness_mismatch"},
+        {"event": "model_requested", "attempts": 1},
+        {"event": "model_parsed", "kind": "tool", "tool_name": "read_file"},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_2", "trigger": "tool_executed"},
+        {"event": "iteration_finished", "outcome": "tool"},
+        {"event": "iteration_started", "attempt": 2},
+        {"event": "prompt_built", "prompt_metadata": _context(200, 20)},
+        {"event": "model_requested", "attempts": 2},
+        {"event": "model_parsed", "kind": "tool", "tool_name": "read_file"},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_3", "trigger": "tool_executed"},
+        {"event": "iteration_finished", "outcome": "tool"},
+        {"event": "iteration_started", "attempt": 3},
+        {"event": "prompt_built", "prompt_metadata": _context(300, 30)},
+        {"event": "model_requested", "attempts": 3},
+        {"event": "model_parsed", "kind": "final", "answer_preview": "done"},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_4", "trigger": "run_finished"},
+        {"event": "run_finished", "status": "completed"},
+    ])
+
+    # 每次模型调用一张卡片，轮次号连续。
+    assert [request["iteration"] for request in result["models"]] == [1, 2, 3]
+    assert result["stats"]["model_calls"] == 3
+    # 每轮的 prompt_built 必须属于本轮，不能挂到上一轮名下。
+    assert [context["iteration"] for context in result["contexts"]] == [1, 2, 3]
+    assert [
+        next(iteration["index"] for iteration in result["iterations"] if iteration["id"] == context["iteration_id"])
+        for context in result["contexts"]
+    ] == [1, 2, 3]
+
+
+def test_legacy_turns_without_iteration_started_still_split_on_checkpoint_boundary():
+    # 更老的日志没有 iteration_started，只有 model_requested.attempts 标记轮次。
+    result = build_inspection("run_legacy", [
+        {"event": "run_started"},
+        {"event": "prompt_built", "prompt_metadata": _context(100, 10)},
+        {"event": "model_requested", "attempts": 1},
+        {"event": "model_parsed", "kind": "tool", "tool_name": "read_file"},
+        {"event": "tool_executed", "name": "read_file", "tool_status": "ok", "result": "text"},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_1", "trigger": "tool_executed"},
+        {"event": "prompt_built", "prompt_metadata": _context(200, 20)},
+        {"event": "model_requested", "attempts": 2},
+        {"event": "model_parsed", "kind": "final", "answer_preview": "done"},
+        {"event": "checkpoint_created", "checkpoint_id": "ckpt_2", "trigger": "run_finished"},
+        {"event": "run_finished", "status": "completed"},
+    ])
+
+    assert [request["iteration"] for request in result["models"]] == [1, 2]
+    assert result["stats"]["model_calls"] == 2
+    assert [context["iteration"] for context in result["contexts"]] == [1, 2]
+
+
 def test_legacy_associations_keep_viewer_inferred_sources():
     result = build_inspection("run_legacy", [
         {"event": "run_started"},

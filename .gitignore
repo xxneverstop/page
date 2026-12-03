@@ -41,17 +41,19 @@ release/
 .idea/
 
 # Local docs not intended for publication
+# docs/ uses an allowlist: ignore everything, then re-include the shared material.
+# Add a new shared doc here, or it stays local.
 docs/*
 !docs/README.md
 !docs/roadmap/
-docs/roadmap/*
 !docs/roadmap/roadmap-v2.md
 !docs/review-pack/
-!docs/architecture/
 !docs/develop/
-docs/develop/*
-!docs/develop/optimize-cli-ux.md
-!docs/develop/2026-11-18-project-structure-cleanup.md
+!docs/develop/本机开发运行指南-Windows.md
+!docs/plans/
+docs/plans/*
+!docs/plans/2026-11-24-01-roadmap-s0a-s0b.md
+!docs/plans/2026-11-25-01-s1-code-reading-guide.md
 !docs/my-docs/
 docs/my-docs/*
 !docs/my-docs/fable5_prompt_leak_cl4_summary.md

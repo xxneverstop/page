@@ -60,6 +60,9 @@ def current_checkpoint(agent):
 
 
 def evaluate_resume_state(agent):
+    # 每轮组装 prompt 前都会重算并覆盖 session["resume_state"]，所以恢复判定
+    # 不是一次性结论。新建 checkpoint 会写入当前 identity，下一轮的 mismatch
+    # 可能因此自行消失。
     previous_resume_state = dict(agent.session.get("resume_state", {}) or {})
     invalidated = agent.invalidate_stale_memory()
     checkpoint = current_checkpoint(agent)

@@ -8,7 +8,7 @@
     runTitle: $("runTitle"), runBadge: $("runBadge"), runMeta: $("runMeta"), identityLine: $("identityLine"),
     captureBadge: $("captureBadge"), traceNote: $("traceNote"), metricGrid: $("metricGrid"),
     viewTabs: $("viewTabs"), viewRoot: $("viewRoot"), detailDrawer: $("detailDrawer"), detailTitle: $("detailTitle"),
-    detailBody: $("detailBody"), closeDetail: $("closeDetail"),
+    detailBody: $("detailBody"), closeDetail: $("closeDetail"), shell: document.querySelector(".app-shell"),
   };
 
   const state = {
@@ -67,6 +67,14 @@
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? "未记录" : date.toLocaleString("zh-CN", { hour12: false });
   };
+  // 运行列表跨越多天，只显示时分秒无法区分日期。
+  const dayTime = (value) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "--:--:--";
+    return date.toDateString() === new Date().toDateString() ? clock(value) : `${date.getMonth() + 1}/${date.getDate()} ${clock(value)}`;
+  };
+  // Trace 里的 event/iteration ID 不适合当主标签，优先用轮次序号。
+  const iterationLabel = (value, fallback = "轮次未知") => number(value) === null ? fallback : `第 ${number(value)} 轮`;
   const duration = (value) => {
     const ms = number(value);
     if (ms === null) return "未知";
@@ -146,7 +154,7 @@
       const status = item.status || "unknown";
       const statusClass = status === "completed" ? "is-ok" : ["failed", "error"].includes(status) ? "is-error" : "is-warn";
       return `<button type="button" class="run-row${item.id === state.runId ? " is-selected" : ""}" data-run-id="${escapeHtml(item.id)}" aria-current="${item.id === state.runId ? "true" : "false"}">
-        <span class="run-row-top"><span class="status-pill ${statusClass}">${escapeHtml(statusLabel(status))}</span><time class="run-time">${escapeHtml(clock(item.updated_at))}</time></span>
+        <span class="run-row-top"><span class="status-pill ${statusClass}">${escapeHtml(statusLabel(status))}</span><time class="run-time">${escapeHtml(dayTime(item.updated_at))}</time></span>
         <span class="run-prompt">${escapeHtml(item.prompt || "未记录用户请求")}</span>
         <span class="run-foot"><span>${escapeHtml(item.model || item.provider || "未知模型")}</span><span>工具 ${escapeHtml(item.tool_steps ?? "未知")} 次</span></span>
       </button>`;
@@ -244,12 +252,6 @@
     return `${noticeBanner(stats().trace_truncated ? "Trace 超过 12,000 条或 32 MiB 读取上限，仅展示已读取的前段记录。" : "")}<div class="view-grid"><div class="subpanel"><div class="subpanel-heading"><h2>用户任务</h2><span class="tag">Run scope</span></div><div class="subpanel-body"><div class="request-block"><div class="block-label"><span>原始请求</span>${copyButton(current.user_request || "")}</div><div class="block-content">${escapeHtml(current.user_request || "未采集。详细正文取决于运行时采集开关。")}</div></div><div class="answer-block mt-55"><div class="block-label"><span>Agent 最终回答 · 不等于独立验收</span>${copyButton(finalAnswer)}</div><div class="block-content">${escapeHtml(finalAnswer)}</div></div></div></div><div class="subpanel"><div class="subpanel-heading"><h2>证据覆盖</h2><span class="tag">实际记录</span></div><div class="subpanel-body"><div class="section-grid">${coverage.map(([label, value, known]) => `<div class="section-card${known ? " is-protected" : ""}"><strong>${escapeHtml(label)}</strong><div class="section-stats"><span>${escapeHtml(value)}</span><span>${known ? "可核对" : "未知"}</span></div></div>`).join("")}</div><dl class="kv-list mt-75">${[["开始", dateTime(current.started_at)], ["结束", current.finished_at ? dateTime(current.finished_at) : "未记录"], ["停止原因", current.stop_reason || "未知"], ["Trace schema", current.trace_schema || "未知"]].map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl></div></div><div class="subpanel"><div class="subpanel-heading"><h2>关键里程碑</h2><span class="count-badge">${recent.length}</span></div><div class="subpanel-body">${recent.length ? milestoneList(recent) : `<div class="empty-state"><strong>暂无里程碑</strong><span>这份运行还没有可展示的关键事件。</span></div>`}</div></div><div class="subpanel"><div class="subpanel-heading"><h2>执行摘要</h2><span class="tag">Summary</span></div><div class="subpanel-body"><dl class="kv-list">${[["执行轮次", stats().iterations ?? "未知"], ["模型重试", stats().model_retries ?? "未知"], ["检查点", stats().checkpoints ?? "未知"], ["事件总数", stats().event_count ?? "未知"], ["Trace 截断", stats().trace_truncated ? "是" : "否"], ["独立 Verifier", evaluation.status === "recorded" ? "已记录" : "未知"]].map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl></div></div></div>`;
   }
 
-  function flowHtml() {
-    const available = state.inspection ? ["context", "model", "decision", "tools", "context"].map((category) => events().some((event) => eventCategory(event) === category)) : [];
-    const steps = [["用户请求", true], ["Context", available[0]], ["Model", available[1]], ["Decision", available[2]], ["Tool / Result", available[3]], ["下一轮 Context", available[4]]];
-    return `<div class="flow">${steps.map(([label, active], index) => `${index ? `<span class="flow-arrow">→</span>` : ""}<span class="flow-step${active ? " is-active" : ""}">${escapeHtml(label)}</span>`).join("")}</div>`;
-  }
-
   function iterationTitle(iteration) {
     if (iteration.outcome === "final") return "模型返回最终回答";
     if (iteration.outcome === "retry") return "模型输出需要重试";
@@ -299,7 +301,7 @@
   function executionView() {
     const list = safeArray(inspection().iterations);
     if (!list.length) return `<div class="empty-panel"><strong>无法建立轮次</strong><span>旧 Trace 缺少模型请求或轮次证据，原始事件仍可在 Raw Trace 查看。</span></div>`;
-    return `${flowHtml()}<div class="toolbar mt-65"><span class="label">按 Agent Loop 轮次组织</span><span class="tag">${list.length} iterations</span><span class="source-note">缺少显式 ID 的旧日志会标记为 Viewer 推导</span></div><div class="iterations">${list.map((iteration, index) => {
+    return `<div class="toolbar"><span class="label">按 Agent Loop 轮次组织</span><span class="tag">${list.length} iterations</span><span class="source-note">缺少显式 ID 的旧日志会标记为 Viewer 推导</span></div><div class="iterations">${list.map((iteration, index) => {
       const iterationEvents = eventsOf(iteration.event_ids);
       const open = state.openIterations.has(iteration.id) || (!state.iterationTouched && !state.detail && index === list.length - 1);
       const statusClass = iteration.status === "failed" ? "is-error" : iteration.status === "completed" ? (iteration.tools_rejected ? "is-warn" : "is-ok") : "is-warn";
@@ -315,7 +317,7 @@
   function contextCard(context, selected) {
     const sections = context.sections || {};
     const order = context.section_order?.length ? context.section_order : Object.keys(sections);
-    return `<button type="button" class="inspection-card clickable card-button${selected ? " is-selected" : ""}" data-context-id="${escapeHtml(context.event_id || "")}"><div class="card-top"><div><div class="card-title">${escapeHtml(context.iteration_id || "上下文快照")}</div><div class="card-subtitle">序号 ${escapeHtml(context.sequence ?? "未知")} · ${escapeHtml(context.detail_available ? "含本地渲染 Prompt" : "仅有元数据")}</div></div><div class="card-badges"><span class="tag">${escapeHtml(context.prompt_chars ?? "未知")} chars</span><span class="tag">${escapeHtml(context.token_estimate ?? "未知")} tokens 估算</span></div></div><div class="mt-60">${budgetMeter(context.prompt_chars, context.prompt_budget_chars, context.prompt_over_budget)}<div class="budget-legend"><span>${escapeHtml(context.prompt_chars ?? "未知")} / ${escapeHtml(context.prompt_budget_chars ?? "未知")} 字符</span><span>${escapeHtml(safeArray(context.budget_reductions).length)} 次压缩</span></div></div><div class="section-stats mt-55">${order.slice(0, 6).map((name) => `<span>${escapeHtml(name)} ${escapeHtml(sections[name]?.rendered_chars ?? "未知")}</span>`).join("")}</div></button>`;
+    return `<button type="button" class="inspection-card clickable card-button${selected ? " is-selected" : ""}" data-context-id="${escapeHtml(context.event_id || "")}" title="${escapeHtml(context.event_id || "")}"><div class="card-top"><div><div class="card-title">${escapeHtml(iterationLabel(context.iteration))} · 上下文快照</div><div class="card-subtitle">序号 ${escapeHtml(context.sequence ?? "未知")} · ${escapeHtml(context.detail_available ? "含本地渲染 Prompt" : "仅有元数据")}</div></div><div class="card-badges"><span class="tag">${escapeHtml(context.prompt_chars ?? "未知")} chars</span><span class="tag">${escapeHtml(context.token_estimate ?? "未知")} tokens 估算</span></div></div><div class="mt-60">${budgetMeter(context.prompt_chars, context.prompt_budget_chars, context.prompt_over_budget)}<div class="budget-legend"><span>${escapeHtml(context.prompt_chars ?? "未知")} / ${escapeHtml(context.prompt_budget_chars ?? "未知")} 字符</span><span>${escapeHtml(safeArray(context.budget_reductions).length)} 次压缩</span></div></div><div class="section-stats mt-55">${order.slice(0, 6).map((name) => `<span>${escapeHtml(name)} ${escapeHtml(sections[name]?.rendered_chars ?? "未知")}</span>`).join("")}</div></button>`;
   }
 
   function promptOf(context) {
@@ -404,7 +406,7 @@
     const sections = second.sections || {};
     const order = second.section_order?.length ? second.section_order : Object.keys(sections);
     const prompt = promptOf(second);
-    return `${noticeBanner(stats().trace_truncated ? "Trace 被截断，快照可能不完整。" : "")}<div class="toolbar"><span class="label">选择任意两个快照比较</span><select class="select-input select-inline" data-context-select="a" aria-label="比较起点快照">${contexts.map((item) => `<option value="${escapeHtml(item.event_id)}"${item.event_id === first.event_id ? " selected" : ""}>${escapeHtml(item.iteration_id || item.event_id)}</option>`).join("")}</select><span class="muted">→</span><select class="select-input select-inline" data-context-select="b" aria-label="比较终点快照">${contexts.map((item) => `<option value="${escapeHtml(item.event_id)}"${item.event_id === second.event_id ? " selected" : ""}>${escapeHtml(item.iteration_id || item.event_id)}</option>`).join("")}</select></div><div class="view-grid"><div class="subpanel"><div class="subpanel-heading"><h2>Context 组成</h2><span class="tag">${escapeHtml(second.source || "未知来源")}</span></div><div class="subpanel-body">${budgetMeter(second.prompt_chars, second.prompt_budget_chars, second.prompt_over_budget)}<div class="budget-legend"><span>${escapeHtml(second.prompt_chars ?? "未知")} / ${escapeHtml(second.prompt_budget_chars ?? "未知")} 字符</span><span>Token 估算 ${escapeHtml(second.token_estimate ?? "未知")} · ${escapeHtml(second.token_estimate_method || "未知方法")}</span></div><table class="data-table mt-70"><thead><tr><th>Section</th><th>原始</th><th>保留</th><th>预算</th></tr></thead><tbody>${order.map((name) => { const item = sections[name] || {}; const trimmed = Number(item.raw_chars || 0) > Number(item.rendered_chars || 0); return `<tr><td>${escapeHtml(name)}</td><td>${escapeHtml(item.raw_chars ?? "未知")}</td><td class="${trimmed ? "muted" : ""}">${escapeHtml(item.rendered_chars ?? "未知")}${trimmed ? " · 裁剪" : ""}</td><td>${escapeHtml(item.budget_chars ?? "保护/未知")}</td></tr>`; }).join("")}</tbody></table>${prompt ? `<details class="disclosure"><summary>本地渲染 Prompt（${escapeHtml(prompt.length)} 字符）</summary><pre class="payload">${escapeHtml(prompt)}</pre></details>` : `<span class="source-note">Prompt 正文未采集，当前只展示 Context 元数据。</span>`}<div class="source-note mt-50">本地渲染 Prompt 可能不是 Provider 实际入参；原生工具续接时请核对模型视图的 HTTP 请求体。</div></div></div><div class="subpanel"><div class="subpanel-heading"><h2>Context Diff</h2><span class="tag">${escapeHtml(first.iteration_id || "")} → ${escapeHtml(second.iteration_id || "")}</span></div><div class="subpanel-body">${contextDiffHtml(first, second)}</div></div></div><div class="subpanel mt-65"><div class="subpanel-heading"><h2>快照列表</h2><span class="count-badge">${contexts.length}</span></div><div class="subpanel-body">${contexts.map((item) => contextCard(item, item.event_id === second.event_id)).join("")}</div></div>`;
+    return `${noticeBanner(stats().trace_truncated ? "Trace 被截断，快照可能不完整。" : "")}<div class="toolbar"><span class="label">选择任意两个快照比较</span><select class="select-input select-inline" data-context-select="a" aria-label="比较起点快照">${contexts.map((item) => `<option value="${escapeHtml(item.event_id)}"${item.event_id === first.event_id ? " selected" : ""}>${escapeHtml(iterationLabel(item.iteration, `快照 ${item.sequence ?? "未知"}`))}</option>`).join("")}</select><span class="muted">→</span><select class="select-input select-inline" data-context-select="b" aria-label="比较终点快照">${contexts.map((item) => `<option value="${escapeHtml(item.event_id)}"${item.event_id === second.event_id ? " selected" : ""}>${escapeHtml(iterationLabel(item.iteration, `快照 ${item.sequence ?? "未知"}`))}</option>`).join("")}</select></div><div class="view-grid"><div class="subpanel"><div class="subpanel-heading"><h2>Context 组成</h2><span class="tag">${escapeHtml(second.source || "未知来源")}</span></div><div class="subpanel-body">${budgetMeter(second.prompt_chars, second.prompt_budget_chars, second.prompt_over_budget)}<div class="budget-legend"><span>${escapeHtml(second.prompt_chars ?? "未知")} / ${escapeHtml(second.prompt_budget_chars ?? "未知")} 字符</span><span>Token 估算 ${escapeHtml(second.token_estimate ?? "未知")} · ${escapeHtml(second.token_estimate_method || "未知方法")}</span></div><table class="data-table mt-70"><thead><tr><th>Section</th><th>原始</th><th>保留</th><th>预算</th></tr></thead><tbody>${order.map((name) => { const item = sections[name] || {}; const trimmed = Number(item.raw_chars || 0) > Number(item.rendered_chars || 0); return `<tr><td>${escapeHtml(name)}</td><td>${escapeHtml(item.raw_chars ?? "未知")}</td><td class="${trimmed ? "muted" : ""}">${escapeHtml(item.rendered_chars ?? "未知")}${trimmed ? " · 裁剪" : ""}</td><td>${escapeHtml(item.budget_chars ?? "保护/未知")}</td></tr>`; }).join("")}</tbody></table>${prompt ? `<details class="disclosure"><summary>本地渲染 Prompt（${escapeHtml(prompt.length)} 字符）</summary><pre class="payload">${escapeHtml(prompt)}</pre></details>` : `<span class="source-note">Prompt 正文未采集，当前只展示 Context 元数据。</span>`}<div class="source-note mt-50">本地渲染 Prompt 可能不是 Provider 实际入参；原生工具续接时请核对模型视图的 HTTP 请求体。</div></div></div><div class="subpanel"><div class="subpanel-heading"><h2>Context Diff</h2><span class="tag">${escapeHtml(iterationLabel(first.iteration))} → ${escapeHtml(iterationLabel(second.iteration))}</span></div><div class="subpanel-body">${contextDiffHtml(first, second)}</div></div></div><div class="subpanel mt-65"><div class="subpanel-heading"><h2>快照列表</h2><span class="count-badge">${contexts.length}</span></div><div class="subpanel-body">${contexts.map((item) => contextCard(item, item.event_id === second.event_id)).join("")}</div></div>`;
   }
 
   function pipeline(request) {
@@ -427,9 +429,11 @@
     if (!models.length) return `<div class="empty-panel"><strong>模型调用证据未记录</strong><span>当前 Trace 没有可关联的模型请求事件。</span></div>`;
     return `<div class="toolbar"><span class="label">按逻辑模型请求聚合</span><span class="tag">HTTP 重试不会被算作新轮次</span></div><div>${models.map((request) => {
       const parsed = lookupEvent(request.parsed_event_id);
-      const requested = lookupEvent(request.requested_event_id);
       const statusClass = request.status === "failed" ? "is-error" : request.status === "final" ? "is-ok" : "is-warn";
-      return `<button type="button" class="inspection-card clickable card-button" data-model-id="${escapeHtml(request.id)}"><div class="card-top"><div><div class="card-title">${escapeHtml(request.id)}</div><div class="card-subtitle">${escapeHtml(request.iteration_id || "未知轮次")} · ${escapeHtml(request.source === "viewer_inferred" ? "旧日志推导" : "Trace 关联")}</div></div><div class="card-badges"><span class="status-pill ${statusClass}">${escapeHtml(statusLabel(request.status))}</span><span class="tag">HTTP 发送 ${escapeHtml(request.http_sends || 0)}</span></div></div>${pipeline(request)}<div class="card-subtitle mt-55">${escapeHtml(parsed ? eventSummary(parsed) : requested ? "等待模型响应" : "模型请求字段缺失")}</div></button>`;
+      const action = parsed
+        ? parsed.kind === "tool" ? `请求 ${parsed.tool_name || "工具"}` : parsed.kind === "final" ? "返回最终回答" : parsed.kind === "retry" ? "要求重试" : eventSummary(parsed)
+        : request.status === "failed" ? "模型请求失败" : request.status === "sent" || request.status === "responded" ? "响应未解析" : request.status === "requested" ? "等待模型响应" : "请求字段缺失";
+      return `<button type="button" class="inspection-card clickable card-button" data-model-id="${escapeHtml(request.id)}" title="${escapeHtml(request.id)}"><div class="card-top"><div><div class="card-title">${escapeHtml(iterationLabel(request.iteration))} · ${escapeHtml(action)}</div><div class="card-subtitle">${escapeHtml(sourceLabel(request.source))}</div></div><div class="card-badges"><span class="status-pill ${statusClass}">${escapeHtml(statusLabel(request.status))}</span><span class="tag">HTTP 发送 ${escapeHtml(request.http_sends || 0)}</span></div></div>${pipeline(request)}</button>`;
     }).join("")}</div>`;
   }
 
@@ -437,7 +441,7 @@
     const tools = safeArray(inspection().tools);
     const filtered = tools.filter((tool) => (!state.toolQuery || `${tool.name} ${tool.id} ${tool.args_preview}`.toLowerCase().includes(state.toolQuery.toLowerCase())) && (state.toolFilter === "all" || tool.status === state.toolFilter));
     if (!tools.length) return `<div class="empty-panel"><strong>工具调用证据未记录</strong><span>基础 Trace 可能只保留工具计数，详细工具阶段需要 Trace detail。</span></div>`;
-    return `<div class="toolbar"><input class="search-input" data-tool-search type="search" value="${escapeHtml(state.toolQuery)}" name="tool-search" aria-label="搜索工具" placeholder="搜工具、调用 ID 或参数"><button type="button" class="filter-button${state.toolFilter === "all" ? " is-active" : ""}" data-tool-filter="all">全部</button>${["ok", "error", "rejected", "skipped", "partial_success", "unknown"].map((filter) => `<button type="button" class="filter-button${state.toolFilter === filter ? " is-active" : ""}" data-tool-filter="${filter}">${escapeHtml(statusLabel(filter))}</button>`).join("")}<span class="tag">${filtered.length} / ${tools.length}</span></div><div>${filtered.map((tool) => `<button type="button" class="inspection-card clickable card-button" data-tool-id="${escapeHtml(tool.id)}"><div class="card-top"><div><div class="card-title">${escapeHtml(tool.name)}</div><div class="card-subtitle">${escapeHtml(tool.id)} · ${escapeHtml(tool.iteration_id || "未知轮次")}</div></div><div class="card-badges"><span class="status-pill ${tool.status === "ok" ? "is-ok" : tool.status === "rejected" || tool.status === "error" || tool.status === "skipped" ? "is-error" : "is-warn"}">${escapeHtml(statusLabel(tool.status))}</span>${tool.risk_level ? `<span class="tag">风险 ${escapeHtml(tool.risk_level)}</span>` : ""}</div></div><div class="section-stats mt-55"><span>${escapeHtml(tool.execution === "executed" ? "已执行" : tool.execution === "rejected" ? "已拒绝" : tool.execution === "skipped" ? "恢复跳过" : "仅请求")}</span><span>${escapeHtml(tool.read_only === true ? "只读" : tool.read_only === false ? "有副作用" : "读写未知")}</span><span>${escapeHtml(tool.workspace_changed === true ? "工作区已变化" : tool.workspace_changed === false ? "工作区未变化" : "变化未知")}</span><span>${escapeHtml(tool.affected_paths?.length || 0)} 个受影响路径</span></div><div class="card-subtitle mt-50">${escapeHtml(tool.recovery_action || tool.action_phase || tool.tool_error_code || "执行阶段未记录")}</div></button>`).join("") || `<div class="empty-state"><strong>没有匹配的工具调用</strong><span>调整筛选条件。</span></div>`}</div>`;
+    return `<div class="toolbar"><input class="search-input" data-tool-search type="search" value="${escapeHtml(state.toolQuery)}" name="tool-search" aria-label="搜索工具" placeholder="搜工具、调用 ID 或参数"><button type="button" class="filter-button${state.toolFilter === "all" ? " is-active" : ""}" data-tool-filter="all">全部</button>${["ok", "error", "rejected", "skipped", "partial_success", "unknown"].map((filter) => `<button type="button" class="filter-button${state.toolFilter === filter ? " is-active" : ""}" data-tool-filter="${filter}">${escapeHtml(statusLabel(filter))}</button>`).join("")}<span class="tag">${filtered.length} / ${tools.length}</span></div><div>${filtered.map((tool) => `<button type="button" class="inspection-card clickable card-button" data-tool-id="${escapeHtml(tool.id)}" title="${escapeHtml(tool.id)}"><div class="card-top"><div><div class="card-title">${escapeHtml(tool.name)}</div><div class="card-subtitle">${escapeHtml(iterationLabel(tool.iteration))} · ${escapeHtml(sourceLabel(tool.source))}</div></div><div class="card-badges"><span class="status-pill ${tool.status === "ok" ? "is-ok" : tool.status === "rejected" || tool.status === "error" || tool.status === "skipped" ? "is-error" : "is-warn"}">${escapeHtml(statusLabel(tool.status))}</span>${tool.risk_level ? `<span class="tag">风险 ${escapeHtml(tool.risk_level)}</span>` : ""}</div></div><div class="section-stats mt-55"><span>${escapeHtml(tool.execution === "executed" ? "已执行" : tool.execution === "rejected" ? "已拒绝" : tool.execution === "skipped" ? "恢复跳过" : "仅请求")}</span><span>${escapeHtml(tool.read_only === true ? "只读" : tool.read_only === false ? "有副作用" : "读写未知")}</span><span>${escapeHtml(tool.workspace_changed === true ? "工作区已变化" : tool.workspace_changed === false ? "工作区未变化" : "变化未知")}</span><span>${escapeHtml(tool.affected_paths?.length || 0)} 个受影响路径</span></div><div class="card-subtitle mt-50">${escapeHtml(tool.args_preview || "参数未采集")}</div>${tool.recovery_action || tool.action_phase || tool.tool_error_code ? `<div class="card-subtitle mt-50">${escapeHtml([tool.recovery_action, tool.action_phase, tool.tool_error_code].filter(Boolean).join(" · "))}</div>` : ""}</button>`).join("") || `<div class="empty-state"><strong>没有匹配的工具调用</strong><span>调整筛选条件。</span></div>`}</div>`;
   }
 
   function recoveryView() {
@@ -537,6 +541,8 @@
 
   function renderDetail() {
     const target = state.detail;
+    // 没有选中证据时收起第三列，把宽度还给主内容。
+    nodes.shell.classList.toggle("drawer-empty", !target);
     if (!target) {
       if (state.detailKey === "closed") return;
       state.detailKey = "closed";
@@ -674,8 +680,9 @@
     if (view) {
       const sameView = state.view === view.dataset.view;
       state.view = view.dataset.view;
-      if (!sameView) { nodes.viewRoot.scrollTop = 0; window.scrollTo(0, 0); }
-      renderTabs(); renderView();
+      // 切换视图后证据上下文已变，收起抽屉避免残留上一条运行证据。
+      if (!sameView) { nodes.viewRoot.scrollTop = 0; window.scrollTo(0, 0); state.detail = null; state.detailKey = ""; }
+      renderTabs(); renderView(); renderDetail();
       return;
     }
     const runButton = event.target.closest("[data-run-id]");

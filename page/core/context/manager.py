@@ -439,6 +439,8 @@ class ContextManager:
         return entries, details
 
     def _history_read_is_stale(self, item):
+        # 过期过滤依赖 read_file 结果里的 source_hash；缺失该字段时一律视为有效，
+        # 因此缓存读取、旧会话历史等没有 hash 的数据不会被拦下。
         if item.get("role") != "tool" or item.get("name") != "read_file":
             return False
         metadata = dict(item.get("metadata", {}) or {})

@@ -33,7 +33,7 @@ SLOW_TEST_NAMES = {
     "test_resume_prompt_uses_checkpoint_state_not_just_history",
     "test_successful_run_persists_run_artifacts_and_stop_reason",
     "test_agent_retries_after_empty_model_output",
-    "test_resume_marks_workspace_mismatch_when_checkpoint_runtime_identity_is_stale",
+    "test_resume_stops_without_model_request_when_runtime_identity_is_stale",
     "test_agent_accepts_xml_write_file_tool",
 }
 

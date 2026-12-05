@@ -203,7 +203,13 @@ class ActionJournal:
             record["recovery_decision"] = "manual-review"
             record["decision_reason"] = "shell side effects cannot be proven safe to replay"
         elif phase in {PHASE_SUCCEEDED, PHASE_RECONCILED}:
-            if self._states_match(record.get("after_hashes", {}) or expected_after, current):
+            if not paths:
+                # shell 等动作没有受影响路径，也没有可核对的后置哈希。它成功过
+                # 就是事实，对账时保持跳过；否则会被判 manual-review，连带把
+                # recovery_decision 变成 refuse，拦住之后所有写操作。
+                record["recovery_decision"] = "skip"
+                record["decision_reason"] = "completed action has no verifiable post-state to reconcile"
+            elif self._states_match(record.get("after_hashes", {}) or expected_after, current):
                 record["recovery_decision"] = "skip"
                 record["decision_reason"] = "persisted post-state matches workspace"
             else:

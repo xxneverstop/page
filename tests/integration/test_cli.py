@@ -375,6 +375,80 @@ def test_build_agent_uses_deepseek_provider_by_default(tmp_path):
     assert agent.model_client is fake_client
 
 
+def test_build_arg_parser_defaults_to_native_tool_protocol():
+    # 默认协议是 native：支持原生工具调用的后端不用额外传参。
+    args = page_pkg.build_arg_parser().parse_args(["--cwd", "."])
+
+    assert args.tool_protocol == "native"
+
+
+def test_build_agent_falls_back_to_text_for_ollama(tmp_path):
+    # Ollama 不支持原生工具调用。默认值是 native，用默认参数跑 Ollama
+    # 要自动退回 text，不能报错。
+    args = page_pkg.build_arg_parser().parse_args(["--cwd", str(tmp_path), "--provider", "ollama"])
+
+    with patch("page.cli.OllamaModelClient") as mock_ollama:
+        mock_ollama.return_value.provider_name = "ollama"
+        agent = page_pkg.build_agent(args)
+
+    mock_ollama.assert_called_once()
+    assert agent.tool_protocol == "text"
+
+
+def test_build_agent_keeps_native_for_compatible_providers(tmp_path):
+    # 退回只针对 Ollama。支持原生调用的后端显式选 native 时必须真的是 native。
+    for provider in ("deepseek", "anthropic", "openai"):
+        args = page_pkg.build_arg_parser().parse_args(
+            ["--cwd", str(tmp_path), "--provider", provider, "--tool-protocol", "native"]
+        )
+        client_name = {"deepseek": "AnthropicCompatibleModelClient", "anthropic": "AnthropicCompatibleModelClient", "openai": "OpenAICompatibleModelClient"}[provider]
+        with patch.dict(os.environ, {}, clear=True), patch(f"page.cli.{client_name}") as mock_client:
+            mock_client.return_value.provider_name = provider
+            agent = page_pkg.build_agent(args)
+
+        assert agent.tool_protocol == "native", provider
+
+
+def test_build_agent_honors_explicit_text_protocol(tmp_path):
+    # text 协议保留可用：显式选它时不被默认值覆盖。
+    args = page_pkg.build_arg_parser().parse_args(["--cwd", str(tmp_path), "--provider", "ollama", "--tool-protocol", "text"])
+
+    with patch("page.cli.OllamaModelClient") as mock_ollama:
+        mock_ollama.return_value.provider_name = "ollama"
+        agent = page_pkg.build_agent(args)
+
+    assert agent.tool_protocol == "text"
+
+
+def test_resuming_a_text_session_needs_the_explicit_text_flag(tmp_path):
+    # 默认协议改成 native 之后，旧的 text 会话受影响：
+    # 不指定协议去恢复会被判成“运行环境不一致”而停下；显式传 text 才能继续。
+    (tmp_path / "README.md").write_text("demo\n", encoding="utf-8")
+    args = page_pkg.build_arg_parser().parse_args(["--cwd", str(tmp_path), "--provider", "ollama", "--tool-protocol", "text"])
+    with patch("page.cli.OllamaModelClient", return_value=FakeModelClient(["<final>ready.</final>"])):
+        old = page_pkg.build_agent(args)
+    old.ask("finish")
+
+    default_args = page_pkg.build_arg_parser().parse_args(
+        ["--cwd", str(tmp_path), "--provider", "deepseek", "--resume", old.session["id"]]
+    )
+    with patch("page.cli.AnthropicCompatibleModelClient", return_value=FakeModelClient(["<final>SHOULD NOT RUN.</final>"])):
+        stopped = page_pkg.build_agent(default_args)
+
+    answer = stopped.ask("Continue")
+    assert stopped.model_client.prompts == []
+    assert answer.startswith("Stopped because the runtime identity differs from the checkpoint")
+    assert "tool_protocol: checkpoint='text' current='native'" in answer
+
+    text_args = page_pkg.build_arg_parser().parse_args(
+        ["--cwd", str(tmp_path), "--provider", "deepseek", "--resume", old.session["id"], "--tool-protocol", "text"]
+    )
+    with patch("page.cli.AnthropicCompatibleModelClient", return_value=FakeModelClient(["<final>Resumed.</final>"])):
+        resumed = page_pkg.build_agent(text_args)
+
+    assert resumed.ask("Continue") == "Resumed."
+
+
 def test_module_execution_help_works():
     result = subprocess.run(
         [sys.executable, "-m", "page", "--help"],

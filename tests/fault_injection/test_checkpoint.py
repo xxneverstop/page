@@ -9,6 +9,7 @@ from page.core.recovery.checkpoint import (
     current_runtime_identity,
     evaluate_resume_state,
 )
+from page.core.task_state import TaskState
 
 
 def build_workspace(tmp_path):
@@ -215,40 +216,77 @@ def test_resume_invalidates_stale_file_summaries_and_marks_partial_stale(tmp_pat
     assert resumed.last_prompt_metadata["stale_summary_invalidations"] == 1
 
 
-def test_resume_marks_workspace_mismatch_when_checkpoint_runtime_identity_is_stale(tmp_path):
+def test_resume_stops_without_model_request_when_runtime_identity_is_stale(tmp_path):
+    # 检查点记录的运行环境和现在不一样：运行停下等人确认，不请求模型。
+    # 报告里写明停止原因、哪几项不一致，以及检查点和当前各自的值。
+    model = FakeModelClient(["<final>SHOULD NOT BE REACHED.</final>"])
     agent = build_agent(tmp_path, ["<final>checkpoint ready.</final>"])
-    agent.session["checkpoints"] = {
-        "current_id": "ckpt_workspace",
-        "items": {
-            "ckpt_workspace": {
-                "checkpoint_id": "ckpt_workspace",
-                "parent_checkpoint_id": "",
-                "schema_version": "phase1-v1",
-                "created_at": "2026-04-14T09:00:00+00:00",
-                "current_goal": "Continue after drift",
-                "completed": [],
-                "excluded": [],
-                "current_blocker": "",
-                "next_step": "Rebuild runtime state",
-                "key_files": [],
-                "freshness": {},
-                "summary": "workspace changed",
-                "runtime_identity": {"workspace_fingerprint": "outdated-fingerprint"},
-            }
-        },
+    stale_checkpoint = {
+        "checkpoint_id": "ckpt_workspace",
+        "parent_checkpoint_id": "",
+        "schema_version": "phase1-v1",
+        "created_at": "2026-04-14T09:00:00+00:00",
+        "current_goal": "Continue after drift",
+        "completed": [],
+        "excluded": [],
+        "current_blocker": "",
+        "next_step": "Rebuild runtime state",
+        "key_files": [],
+        "freshness": {},
+        "summary": "workspace changed",
+        "runtime_identity": {"workspace_fingerprint": "outdated-fingerprint"},
     }
+    agent.session["checkpoints"] = {"current_id": "ckpt_workspace", "items": {"ckpt_workspace": stale_checkpoint}}
     agent.session_store.save(agent.session)
 
     resumed = Page.from_session(
-        model_client=FakeModelClient(["<final>Resumed.</final>"]),
+        model_client=model,
         workspace=build_workspace(tmp_path),
         session_store=agent.session_store,
         session_id=agent.session["id"],
         approval_policy="auto",
     )
 
-    assert resumed.ask("Continue the task") == "Resumed."
-    assert resumed.last_prompt_metadata["resume_status"] == "workspace-mismatch"
+    answer = resumed.ask("Continue the task")
+
+    assert model.prompts == []
+    assert "Stopped because the runtime identity differs from the checkpoint" in answer
+    report = resumed.run_store.load_report(resumed.current_task_state.run_id)
+    assert report["status"] == "stopped"
+    assert report["stop_reason"] == "runtime_identity_mismatch"
+    assert report["runtime_identity_mismatch_fields"] == ["workspace_fingerprint"]
+    assert report["runtime_identity_mismatches"][0]["field"] == "workspace_fingerprint"
+    assert report["runtime_identity_mismatches"][0]["checkpoint"] == "outdated-fingerprint"
+    assert report["runtime_identity_mismatches"][0]["current"] == resumed.workspace.fingerprint()
+    # 停下时不新建检查点：否则新检查点会记下当前环境，把不一致盖掉。
+    assert resumed.current_checkpoint()["checkpoint_id"] == "ckpt_workspace"
+
+
+def test_stopping_on_mismatch_keeps_the_mismatch_visible_on_retry(tmp_path):
+    # 人什么都不改直接重试：仍然停下。改回原配置后才放行。
+    agent = build_agent(tmp_path, ["<final>checkpoint ready.</final>"])
+    agent.create_checkpoint(TaskState.create("run_manual", "task_manual"), "Continue the task", trigger="tool_executed")
+    sid = agent.session["id"]
+
+    unchanged = Page.from_session(
+        FakeModelClient(["<final>SHOULD NOT RUN.</final>"]),
+        build_workspace(tmp_path),
+        agent.session_store,
+        sid,
+        approval_policy="auto",
+        max_steps=agent.max_steps + 1,
+    )
+    assert unchanged.ask("Continue the task").startswith("Stopped because the runtime identity differs")
+    assert unchanged.model_client.prompts == []
+
+    fixed = Page.from_session(
+        FakeModelClient(["<final>Resumed.</final>"]),
+        build_workspace(tmp_path),
+        agent.session_store,
+        sid,
+        approval_policy="auto",
+    )
+    assert fixed.ask("Continue the task") == "Resumed."
 
 
 def test_resume_marks_schema_mismatch_when_checkpoint_version_is_incompatible(tmp_path):
@@ -408,8 +446,9 @@ def test_resume_records_runtime_identity_mismatch_fields_in_metadata_and_trace(t
     }
     agent.session_store.save(agent.session)
 
+    model = FakeModelClient(["<final>SHOULD NOT BE REACHED.</final>"])
     resumed = Page.from_session(
-        model_client=FakeModelClient(["<final>Resumed.</final>"]),
+        model_client=model,
         workspace=build_workspace(tmp_path),
         session_store=agent.session_store,
         session_id=agent.session["id"],
@@ -419,10 +458,9 @@ def test_resume_records_runtime_identity_mismatch_fields_in_metadata_and_trace(t
         feature_flags={"memory": True, "relevant_memory": False},
     )
 
-    resumed.ask("Continue the task")
+    answer = resumed.ask("Continue the task")
 
-    assert resumed.last_prompt_metadata["resume_status"] == "workspace-mismatch"
-    assert resumed.last_prompt_metadata["runtime_identity_mismatch_fields"] == [
+    expected_fields = [
         "approval_policy",
         "feature_flags",
         "max_new_tokens",
@@ -430,6 +468,17 @@ def test_resume_records_runtime_identity_mismatch_fields_in_metadata_and_trace(t
         "model",
         "shell_env_allowlist",
     ]
+    # 运行停下等人确认：不请求模型，不一致的字段记在报告和 Trace 里。
+    assert model.prompts == []
+    assert answer.startswith("Stopped because the runtime identity differs from the checkpoint")
+    report = resumed.run_store.load_report(resumed.current_task_state.run_id)
+    assert report["stop_reason"] == "runtime_identity_mismatch"
+    assert report["runtime_identity_mismatch_fields"] == expected_fields
+    recorded = {item["field"]: item for item in report["runtime_identity_mismatches"]}
+    assert set(recorded) == set(expected_fields)
+    assert recorded["approval_policy"] == {"field": "approval_policy", "checkpoint": "auto", "current": "never"}
+    assert recorded["max_steps"] == {"field": "max_steps", "checkpoint": 6, "current": 9}
+    assert recorded["model"] == {"field": "model", "checkpoint": "old-model", "current": ""}
 
     trace_events = [
         json.loads(line)
@@ -437,11 +486,5 @@ def test_resume_records_runtime_identity_mismatch_fields_in_metadata_and_trace(t
     ]
     mismatch_events = [event for event in trace_events if event["event"] == "runtime_identity_mismatch"]
     assert mismatch_events
-    assert mismatch_events[0]["fields"] == [
-        "approval_policy",
-        "feature_flags",
-        "max_new_tokens",
-        "max_steps",
-        "model",
-        "shell_env_allowlist",
-    ]
+    assert mismatch_events[0]["fields"] == expected_fields
+    assert {item["field"] for item in mismatch_events[0]["mismatches"]} == set(expected_fields)

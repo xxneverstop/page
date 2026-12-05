@@ -61,14 +61,16 @@ def current_checkpoint(agent):
 
 def evaluate_resume_state(agent):
     # 每轮组装 prompt 前都会重算并覆盖 session["resume_state"]，所以恢复判定
-    # 不是一次性结论。新建 checkpoint 会写入当前 identity，下一轮的 mismatch
-    # 可能因此自行消失。
+    # 不是一次性结论。评测脚本是先建好 agent 再写入检查点的，所以进入一次
+    # 运行时必须重新评估，不能只信构造时算出的那一次。
+    # 发现环境不一致时运行会停下等人确认，不会再新建检查点把它盖掉。
     previous_resume_state = dict(agent.session.get("resume_state", {}) or {})
     invalidated = agent.invalidate_stale_memory()
     checkpoint = current_checkpoint(agent)
     status = CHECKPOINT_NONE_STATUS
     stale_paths = list(invalidated)
     mismatch_fields = []
+    mismatch_details = []
     if checkpoint:
         if checkpoint.get("schema_version") != CHECKPOINT_SCHEMA_VERSION:
             status = CHECKPOINT_SCHEMA_MISMATCH_STATUS
@@ -88,6 +90,10 @@ def evaluate_resume_state(agent):
                     continue
                 if saved_identity.get(key) != current_identity.get(key):
                     mismatch_fields.append(key)
+                    # 两边的值都记下来，停下时人才能一眼看出该改回什么。
+                    mismatch_details.append(
+                        {"field": key, "checkpoint": saved_identity.get(key), "current": current_identity.get(key)}
+                    )
             mismatch_fields.sort()
             if stale_paths:
                 status = CHECKPOINT_PARTIAL_STALE_STATUS
@@ -100,6 +106,8 @@ def evaluate_resume_state(agent):
         "status": status,
         "stale_paths": stale_paths,
         "runtime_identity_mismatch_fields": mismatch_fields,
+        # 每项含 field / checkpoint / current：不一致的字段，以及检查点和当前各自的值。
+        "runtime_identity_mismatches": mismatch_details,
         "stale_summary_invalidations": max(
             len(invalidated),
             int(previous_resume_state.get("stale_summary_invalidations", 0))

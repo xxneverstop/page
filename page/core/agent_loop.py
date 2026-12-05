@@ -5,9 +5,32 @@ import time
 
 from .recovery.checkpoint import CHECKPOINT_NONE_STATUS, CHECKPOINT_PARTIAL_STALE_STATUS, CHECKPOINT_WORKSPACE_MISMATCH_STATUS
 from .context.manager import ProtectedContextOverflow
-from .providers.tool_calling import ModelResponse
-from .task_state import TaskState
+from .providers.tool_calling import ModelRequestError, ModelResponse
+from .task_state import (
+    STOP_REASON_AUTH_OR_BALANCE_ERROR,
+    STOP_REASON_REQUEST_REJECTED,
+    STOP_REASON_RUNTIME_IDENTITY_MISMATCH,
+    TaskState,
+)
 from .workspace import clip, now
+
+
+def _describe_model_failure(exc):
+    """把模型请求的异常翻译成（停止原因, 给人看的说明）。
+
+    只处理有明确类别的两种：auth（密钥或余额）和 request（请求被拒）。
+    其余情况（包括重试耗尽的 transient 和普通异常）返回空停止原因，
+    调用方按“模型出错”处理。
+    """
+    if not isinstance(exc, ModelRequestError):
+        return "", ""
+    if exc.category == "auth":
+        if exc.status_code == 402:
+            return STOP_REASON_AUTH_OR_BALANCE_ERROR, "the model account ran out of credits (HTTP 402)"
+        return STOP_REASON_AUTH_OR_BALANCE_ERROR, "the API key was rejected (HTTP 401)"
+    if exc.category == "request":
+        return STOP_REASON_REQUEST_REJECTED, f"the model provider rejected the request (HTTP {exc.status_code})"
+    return "", ""
 
 
 class AgentLoop:
@@ -41,6 +64,13 @@ class AgentLoop:
             "recovery_reconciled",
             dict(getattr(agent, "recovery_decision", {}) or {}),
         )
+
+        # 进入一次运行时重新评估恢复状态。评测脚本是先建好 agent 再写入检查点的，
+        # 只信构造时的结论会漏掉这种情况。运行目录此时已建好，停下时能留下记录。
+        agent.resume_state = agent.evaluate_resume_state()
+        task_state.resume_status = agent.resume_state.get("status", CHECKPOINT_NONE_STATUS)
+        if task_state.resume_status == CHECKPOINT_WORKSPACE_MISMATCH_STATUS:
+            return self._stop_for_runtime_identity_mismatch(task_state, user_message, run_started_at)
 
         # 工具预算按“实际执行次数”计；attempts 还包含 retry 和畸形响应，
         # 是防止模型空转的独立上限，两者不能合并。
@@ -170,24 +200,6 @@ class AgentLoop:
                         "trigger": "freshness_mismatch",
                     },
                 )
-            elif prompt_metadata.get("resume_status") == CHECKPOINT_WORKSPACE_MISMATCH_STATUS:
-                agent.emit_trace(
-                    task_state,
-                    "runtime_identity_mismatch",
-                    {
-                        "fields": list(prompt_metadata.get("runtime_identity_mismatch_fields", [])),
-                    },
-                )
-                checkpoint = agent.create_checkpoint(task_state, user_message, trigger="workspace_mismatch")
-                agent.run_store.write_task_state(task_state)
-                agent.emit_trace(
-                    task_state,
-                    "checkpoint_created",
-                    {
-                        "checkpoint_id": checkpoint["checkpoint_id"],
-                        "trigger": "workspace_mismatch",
-                    },
-                )
             if prompt_metadata.get("budget_reductions"):
                 checkpoint = agent.create_checkpoint(task_state, user_message, trigger="context_reduction")
                 agent.run_store.write_task_state(task_state)
@@ -228,8 +240,17 @@ class AgentLoop:
                     **model_kwargs,
                 )
             except Exception as exc:
-                final = f"Stopped because the model request failed: {type(exc).__name__}."
-                task_state.stop_model_error(final)
+                # 新异常带类别：按类别给出明确的停止原因和人能看懂的说明。
+                # 密钥错误（401）和余额不足（402）用状态码区分。其余异常保持
+                # “模型出错”的原有处理。
+                stop_reason, detail = _describe_model_failure(exc)
+                if stop_reason:
+                    final = f"Stopped because {detail}. Fix the configuration and run again."
+                    task_state.stop_model_request(stop_reason, final)
+                else:
+                    final = f"Stopped because the model request failed: {type(exc).__name__}."
+                    task_state.stop_model_error(final)
+                failure_trigger = stop_reason or "model_error"
                 agent.run_store.write_task_state(task_state)
                 agent.emit_trace(
                     task_state,
@@ -240,11 +261,11 @@ class AgentLoop:
                         "duration_ms": int((time.monotonic() - model_started_at) * 1000),
                     },
                 )
-                checkpoint = agent.create_checkpoint(task_state, user_message, trigger="model_error")
+                checkpoint = agent.create_checkpoint(task_state, user_message, trigger=failure_trigger)
                 agent.emit_trace(
                     task_state,
                     "checkpoint_created",
-                    {"checkpoint_id": checkpoint["checkpoint_id"], "trigger": "model_error"},
+                    {"checkpoint_id": checkpoint["checkpoint_id"], "trigger": failure_trigger},
                 )
                 finish_iteration("model_failed", reason=type(exc).__name__)
                 agent.emit_trace(
@@ -277,12 +298,15 @@ class AgentLoop:
             agent.last_completion_metadata = completion_metadata
             agent.last_prompt_metadata = prompt_metadata
             kind, payload = agent.parse_model_response(raw)
+            # text 协议返回单个调用字典，native 协议返回按顺序排好的调用列表。
+            # 统一成列表，下面只处理一种形状。
+            calls = payload if isinstance(payload, list) else ([payload] if kind == "tool" else [])
             agent.emit_trace(
                 task_state,
                 "model_parsed",
                 {
                     "kind": kind,
-                    "tool_name": payload.get("name", "") if kind == "tool" and isinstance(payload, dict) else "",
+                    "tool_name": calls[0].get("name", "") if calls else "",
                     "answer_preview": agent.redact_text(clip(payload, 120)) if kind == "final" else "",
                     "completion_metadata": completion_metadata,
                     "duration_ms": int((time.monotonic() - model_started_at) * 1000),
@@ -294,64 +318,77 @@ class AgentLoop:
                 if finalizing:
                     finish_iteration("finalization_tool_rejected", next_step="stop")
                     break
-                # 当前协议一轮只消费一个工具调用；同轮多调用的顺序执行在 S1 改造。
-                tool_steps += 1
-                name = payload.get("name", "")
-                args = payload.get("args", {})
-                # text 协议没有 Provider call_id，兜底 id 只用于本地关联；
-                # native 协议必须使用服务端返回的 call_id。
-                call_id = str(payload.get("call_id") or f"{task_state.run_id}:iteration:{task_state.attempts:04d}:tool:1")
-                task_state.record_tool(name)
-                # 请求事件始终落盘，才能区分"模型请求了工具"和"工具实际执行"；
-                # 参数正文只在详细采集时记录，基础 Trace 保持精简。
-                agent.emit_trace(task_state, "tool_requested", {
-                    "name": name,
-                    "call_id": call_id,
-                    "tool_call_id": call_id,
-                    **({"args": args} if trace_detail else {}),
-                })
-                tool_started_at = time.monotonic()
-                agent._active_trace_tool_call = {
-                    "tool_call_id": call_id,
-                    "model_request_id": f"{task_state.run_id}:model:{task_state.attempts:04d}",
-                }
-                try:
-                    tool_result = agent.execute_tool(name, args)
-                finally:
-                    agent._active_trace_tool_call = None
-                result = tool_result.content
-                agent.record(
-                    {
-                        "role": "tool",
+                for position, call in enumerate(calls, start=1):
+                    # 不合格的调用（结构有缺、或回复被截断）不执行，直接回错误结果；
+                    # 步数预算只算真正执行的调用。
+                    executed = "args" in call
+                    if executed:
+                        tool_steps += 1
+                        task_state.record_tool(call["name"])
+                    name = call.get("name", "")
+                    args = call.get("args", {})
+                    # native 协议必须使用服务端返回的 call_id，结果才能和调用配对；
+                    # text 协议没有 call_id，兜底 id 只用于本地关联。兜底 id 带上
+                    # 调用在本轮的序号：同一轮里有多个调用都缺 id 时才不会撞在一起。
+                    call_id = str(
+                        call.get("call_id") or f"{task_state.run_id}:iteration:{task_state.attempts:04d}:tool:{position}"
+                    )
+                    # 请求事件始终落盘，才能区分"模型请求了工具"和"工具实际执行"；
+                    # 参数正文只在详细采集时记录，基础 Trace 保持精简。
+                    agent.emit_trace(task_state, "tool_requested", {
                         "name": name,
-                        "args": args,
-                        "content": result,
-                        "metadata": dict(tool_result.metadata or {}),
-                        "call_id": call_id,
-                        "created_at": now(),
-                    }
-                )
-                agent.record_native_tool_observation(
-                    call_id,
-                    name,
-                    result,
-                    is_error=tool_result.metadata.get("tool_status") != "ok",
-                )
-                agent.run_store.write_task_state(task_state)
-                agent.emit_trace(
-                    task_state,
-                    "tool_executed",
-                    {
-                        "name": name,
-                        "args": args,
                         "call_id": call_id,
                         "tool_call_id": call_id,
-                        "result": result if trace_detail else clip(result, 500),
-                        "duration_ms": int((time.monotonic() - tool_started_at) * 1000),
-                        **({"verbose": True} if trace_detail else {}),
-                        **dict(tool_result.metadata or {}),
-                    },
-                )
+                        **({"args": args} if trace_detail else {}),
+                    })
+                    tool_started_at = time.monotonic()
+                    agent._active_trace_tool_call = {
+                        "tool_call_id": call_id,
+                        "model_request_id": f"{task_state.run_id}:model:{task_state.attempts:04d}",
+                    }
+                    try:
+                        if executed:
+                            tool_result = agent.execute_tool(name, args)
+                            result = tool_result.content
+                            is_error = tool_result.metadata.get("tool_status") != "ok"
+                            tool_metadata = dict(tool_result.metadata or {})
+                        else:
+                            result = call["content"]
+                            is_error = True
+                            tool_metadata = {"tool_status": "rejected", "tool_error_code": "invalid_tool_call"}
+                    finally:
+                        agent._active_trace_tool_call = None
+                    agent.record(
+                        {
+                            "role": "tool",
+                            "name": name,
+                            "args": args,
+                            "content": result,
+                            "metadata": tool_metadata,
+                            "call_id": call_id,
+                            # 记下这个调用属于第几轮。重复检查靠它区分“同一轮里的
+                            # 两个调用”和“连续两轮重复同一个调用”。
+                            "iteration": task_state.attempts,
+                            "created_at": now(),
+                        }
+                    )
+                    agent.record_native_tool_observation(call_id, name, result, is_error=is_error)
+                    agent.emit_trace(
+                        task_state,
+                        "tool_executed",
+                        {
+                            "name": name,
+                            "args": args,
+                            "call_id": call_id,
+                            "tool_call_id": call_id,
+                            "result": result if trace_detail else clip(result, 500),
+                            "duration_ms": int((time.monotonic() - tool_started_at) * 1000),
+                            **({"verbose": True} if trace_detail else {}),
+                            **tool_metadata,
+                        },
+                    )
+                # 一轮的全部调用都执行完才建检查点：崩溃恢复的最小单位是“整轮”。
+                agent.run_store.write_task_state(task_state)
                 checkpoint = agent.create_checkpoint(task_state, user_message, trigger="tool_executed")
                 agent.run_store.write_task_state(task_state)
                 agent.emit_trace(
@@ -362,7 +399,12 @@ class AgentLoop:
                         "trigger": "tool_executed",
                     },
                 )
-                finish_iteration("tool", tool_call_id=call_id, tool_name=name, next_step="context")
+                finish_iteration(
+                    "tool",
+                    tool_call_id=str(calls[-1].get("call_id") or ""),
+                    tool_name=calls[-1].get("name", ""),
+                    next_step="context",
+                )
                 continue
 
             if kind == "retry":
@@ -423,6 +465,52 @@ class AgentLoop:
                 "trigger": task_state.stop_reason or "run_stopped",
             },
         )
+        agent.emit_trace(
+            task_state,
+            "run_finished",
+            {
+                "status": task_state.status,
+                "stop_reason": task_state.stop_reason,
+                "final_answer": final,
+                "run_duration_ms": int((time.monotonic() - run_started_at) * 1000),
+            },
+        )
+        agent.run_store.write_report(task_state, agent.redact_artifact(agent.build_report(task_state)))
+        return final
+
+    def _stop_for_runtime_identity_mismatch(self, task_state, user_message, run_started_at):
+        """运行环境（后端、模型、协议、步数预算等）和检查点不一致时停下。
+
+        不请求模型，也不改任何文件。任务状态、Trace 事件和报告照常写，
+        这样运行记录和评测都能读到停止原因。
+        这里刻意不新建检查点：新检查点会记下“当前”的环境，把不一致盖掉，
+        人什么都不改直接重试就会被放行。保留原检查点，不一致会一直在，
+        直到人真的改回原配置。
+        """
+        agent = self.agent
+        resume_state = agent.resume_state
+        mismatches = list(resume_state.get("runtime_identity_mismatches", []) or [])
+        fields = list(resume_state.get("runtime_identity_mismatch_fields", []) or [])
+
+        agent.emit_trace(task_state, "runtime_identity_mismatch", {"fields": fields, "mismatches": mismatches})
+        lines = [f"- {item['field']}: checkpoint={item['checkpoint']!r} current={item['current']!r}" for item in mismatches]
+        final = (
+            "Stopped because the runtime identity differs from the checkpoint and needs confirmation. "
+            "No model request was made and no file was changed.\n"
+            "Mismatched fields:\n" + ("\n".join(lines) if lines else "- " + ", ".join(fields))
+        )
+        task_state.stop(STOP_REASON_RUNTIME_IDENTITY_MISMATCH, final_answer=final)
+        agent.record({"role": "assistant", "content": final, "created_at": now()})
+        # 这次运行没有组装 prompt，但报告和基准验证器都从 prompt_metadata 读恢复状态。
+        # 这里补上同样的字段，停下时和正常运行时读到的东西才一致。
+        agent.last_prompt_metadata = {
+            "resume_status": resume_state.get("status", CHECKPOINT_NONE_STATUS),
+            "runtime_identity_mismatch_fields": fields,
+            "runtime_identity_mismatches": mismatches,
+            "stale_paths": list(resume_state.get("stale_paths", []) or []),
+            "stale_summary_invalidations": int(resume_state.get("stale_summary_invalidations", 0) or 0),
+        }
+        agent.run_store.write_task_state(task_state)
         agent.emit_trace(
             task_state,
             "run_finished",

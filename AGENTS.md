@@ -24,16 +24,19 @@ Page 是一个用 Python 实现的本地 Coding Agent Harness，零第三方运�
 - **改之前先看同类实现。** 提出修复或新设计前，先看本项目里同类模块（其他 Provider、工具、命令）怎么处理同一个问题，并沿用那套做法；要偏离时说明原因。
 - **读全再改。** 大范围修改、或编辑没有完整看过的文件之前，把文件读完。不要只凭搜索到的片段做决定。
 - **不做没人要求的向后兼容。** 发现无用代码可以删除，不加兼容垫层、不保留“以后可能用到”的选项和参数。删除看起来是有意为之的功能前先问。
+- **先看证据，再决定查多深。** 排查缺陷或反常行为时，按 `my-value-context` 判断是直接修复并验证、先补证据，还是深入研究。项目示例见 Roadmap 的[问题的价值分级](docs/roadmap/roadmap-v2.md#问题的价值分级)。
 - **用事实说话。** 每个数字和结论都要能指到源码、测试或运行工件。FakeModel 的合同测试不等于真实模型的成功率；字符数不等于 Token；估算用量和实际用量分开记录。
 
-## 参考实现：Pi
+## 参考实现
 
-本项目参考 [Pi](https://github.com/earendil-works/pi) 的实现来学习 Agent Harness 的设计。约定如下：
+本项目参考开源 Agent Harness 的实现来学习设计。Pi 是主参考，另外几个项目只在具体问题上做对照。清单、引用版本和 Page 与它们的已知差异见[参考项目规范](docs/references.md)，约定如下：
 
-- **固定版本。** 所有引用基于 Pi `v1.7.0`（`fb0fe823539f6d04850f6e34748c01f01f212e1f`）。不跟随它的 `main`，其中的 `durable` 包仍标注为实验性。
-- **只借鉴规则和取舍。** Page 用 Python 按自己的结构实现，不复制 Pi 的代码，不跟随它的接口。Pi 的文档用来在动手前弄清规则，不作为 Page 行为的证据。
+- **Pi 是主参考，固定版本。** 所有 Pi 的引用基于 `v1.7.0`（`fb0fe823539f6d04850f6e34748c01f01f212e1f`）。不跟随它的 `main`，其中的 `durable` 包仍标注为实验性。
+- **只借鉴规则和取舍。** Page 用 Python 按自己的结构实现，不复制任何参考项目的代码，不跟随它们的接口。外部项目的文档用来在动手前弄清规则，不作为 Page 行为的证据。
+- **对照要写明三件事。** 提出一个借鉴自参考项目的设计时，写清别人怎么做、Page 怎么做、为什么不照抄。Page 的做法更细就保留并说明理由。
+- **外部项目是设计参考，不是功能需求清单。** 看到别人有而 Page 没有的能力，先判断它对两个亮点方向有没有帮助；没有就不做，确有需要也先记入 Roadmap，不直接实现。
 - **参考范围。** 借鉴什么、不借鉴什么，以及各阶段对应 Pi 的哪份文档，见 Roadmap 的[参考 Pi 的范围](docs/roadmap/roadmap-v2.md#参考-pi-的范围)。
-- **动手前先读对应小节。** 做 S1（多调用配对）读 Agent Core 的工具执行；做 S2（压缩）读 Compaction Reference；做 S3 读 Skills；做 S4（恢复）读 Durable 的 Persist and Resume 和 Failures and Recovery；做 S5 读 evals。
+- **动手前先读对应小节。** 做 S1（多调用配对）读 Agent Core 的工具执行；做 S2（压缩）读 Compaction Reference；做 S3 读 Skills；做 S4（恢复）读 Durable 的 Persist and Resume 和 Failures and Recovery；做 S5 读 evals。各阶段另有一个对照项目，链接在该阶段开头，每个阶段最多读两个。
 
 <!-- codebase-memory-mcp:start -->
 # Codebase Knowledge Graph (codebase-memory-mcp)

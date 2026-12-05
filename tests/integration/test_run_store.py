@@ -177,12 +177,14 @@ def test_detailed_trace_shows_model_and_tool_round_trip(tmp_path, monkeypatch, t
         return Response()
 
     # 用真实 Messages 适配器验证顺序和 HTTP 结构，网络请求由测试拦截。
+    # 这里喂的是 text 协议的 <tool> 标签，所以显式声明协议，不依赖默认值。
     monkeypatch.setattr("urllib.request.urlopen", mock_http)
     monkeypatch.setenv("PAGE_TEST_API_KEY", "test-credential-in-user-message")
     agent = Page(
         model_client=AnthropicCompatibleModelClient("fake", "https://example.test", "private-header-key", 0.2, 10),
         workspace=build_workspace(tmp_path),
         session_store=SessionStore(tmp_path / ".page" / "sessions"),
+        tool_protocol="text",
         trace_detail=trace_detail,
     )
     question = "请读取 hello.txt\n" + "问题正文" * 90 + "\ntest-credential-in-user-message"

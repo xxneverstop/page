@@ -7,20 +7,66 @@ runtime 只关心一件事：给我一个 prompt，我拿回一段文本。
 
 import json
 import time
+from datetime import datetime, timezone
 from http.client import RemoteDisconnected
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from .tool_calling import (
+    ModelRequestError,
     ModelResponse,
     anthropic_tool_calls,
     anthropic_tool_definitions,
+    classify_http_error,
     openai_tool_calls,
     openai_tool_definitions,
 )
 
 OPENAI_COMPATIBLE_USER_AGENT = "page/0.1"
+MAX_ATTEMPTS = 3
+MAX_RETRY_AFTER_SECONDS = 60
+
+
+def retry_delay_seconds(exc, attempt):
+    """返回这次失败后该等多少秒再重试；返回 None 表示不要再重试。
+
+    等待时间优先用服务端的 Retry-After（秒数或 HTTP 日期），没有就翻倍递增：
+    0.5 秒起，封顶 8 秒。服务端要求等超过 60 秒时直接放弃，不让一次请求卡太久。
+    只对“等一等能好”的错误返回等待时间：带状态码时必须是 5xx 或 429，
+    网络错误没有状态码，按可重试处理。
+    """
+    status = getattr(exc, "code", None)
+    if status is not None and classify_http_error(status) != "transient":
+        return None
+    if attempt >= MAX_ATTEMPTS - 1:
+        return None
+    retry_after = None
+    headers = getattr(exc, "headers", None)
+    if headers is not None:
+        raw = headers.get("Retry-After") if hasattr(headers, "get") else None
+        if raw:
+            retry_after = _parse_retry_after(str(raw).strip())
+    if retry_after is None:
+        retry_after = min(8.0, 0.5 * (attempt + 1))
+    if retry_after > MAX_RETRY_AFTER_SECONDS:
+        return None
+    return retry_after
+
+
+def _parse_retry_after(value):
+    # Retry-After 可以是秒数，也可以是一个 HTTP 日期。解析不了就返回 None。
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        target = parsedate_to_datetime(value)
+        return max(0.0, (target - datetime.now(timezone.utc)).total_seconds())
+    except Exception:
+        return None
 
 
 def _trace_http(callback, event, url, attempt, **payload):
@@ -353,7 +399,7 @@ class OpenAICompatibleModelClient:
             headers=headers,
             method="POST",
         )
-        attempts = 3
+        attempts = MAX_ATTEMPTS
         for attempt in range(attempts):
             _trace_http(trace_callback, "model_http_request", request.full_url, attempt + 1, body=payload)
             try:
@@ -372,19 +418,25 @@ class OpenAICompatibleModelClient:
                     trace_callback, "model_http_response", request.full_url, attempt + 1,
                     status=exc.code, body=body,
                 )
-                if exc.code >= 500 and attempt < attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
+                delay = retry_delay_seconds(exc, attempt)
+                if delay is not None:
+                    time.sleep(delay)
                     continue
-                raise RuntimeError(f"OpenAI-compatible request failed with HTTP {exc.code}: {body}") from exc
+                raise ModelRequestError(
+                    f"OpenAI-compatible request failed with HTTP {exc.code}: {body}",
+                    category=classify_http_error(exc.code),
+                    status_code=exc.code,
+                ) from exc
             except (urllib.error.URLError, RemoteDisconnected) as exc:
                 _trace_http(trace_callback, "model_http_error", request.full_url, attempt + 1, error=str(exc))
                 if attempt < attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
+                    time.sleep(min(8.0, 0.5 * (attempt + 1)))
                     continue
-                raise RuntimeError(
+                raise ModelRequestError(
                     "Could not reach the OpenAI-compatible backend.\n"
                     f"Base URL: {self.base_url}\n"
-                    f"Model: {self.model}"
+                    f"Model: {self.model}",
+                    category="transient",
                 ) from exc
             except OSError as exc:
                 _trace_http(trace_callback, "model_http_error", request.full_url, attempt + 1, error=str(exc))
@@ -409,6 +461,7 @@ class OpenAICompatibleModelClient:
                     tool_calls=openai_tool_calls(response_data),
                     continuation={"response_id": str(response_data.get("id", ""))},
                     metadata=dict(self.last_completion_metadata),
+                    stop_reason=_openai_stop_reason(response_data),
                 )
             if text:
                 return text
@@ -435,8 +488,18 @@ class OpenAICompatibleModelClient:
                 tool_calls=openai_tool_calls(data),
                 continuation={"response_id": str(data.get("id", ""))},
                 metadata=dict(self.last_completion_metadata),
+                stop_reason=_openai_stop_reason(data),
             )
         return text
+
+
+def _openai_stop_reason(data):
+    # Responses API 没有 stop_reason 字段。只有 status 为 incomplete 时才说明
+    # 输出没写完（多数是 max_output_tokens），此时取出具体原因。
+    if data.get("status") != "incomplete":
+        return ""
+    details = data.get("incomplete_details") or {}
+    return str(details.get("reason") or "incomplete")
 
 
 def _extract_anthropic_text(data):
@@ -526,7 +589,7 @@ class AnthropicCompatibleModelClient:
             headers=headers,
             method="POST",
         )
-        attempts = 3
+        attempts = MAX_ATTEMPTS
         last_content_types = []
         for attempt in range(attempts):
             _trace_http(trace_callback, "model_http_request", request.full_url, attempt + 1, body=payload)
@@ -543,19 +606,25 @@ class AnthropicCompatibleModelClient:
                     trace_callback, "model_http_response", request.full_url, attempt + 1,
                     status=exc.code, body=body,
                 )
-                if exc.code >= 500 and attempt < attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
+                delay = retry_delay_seconds(exc, attempt)
+                if delay is not None:
+                    time.sleep(delay)
                     continue
-                raise RuntimeError(f"Anthropic-compatible request failed with HTTP {exc.code}: {body}") from exc
+                raise ModelRequestError(
+                    f"Anthropic-compatible request failed with HTTP {exc.code}: {body}",
+                    category=classify_http_error(exc.code),
+                    status_code=exc.code,
+                ) from exc
             except (urllib.error.URLError, RemoteDisconnected) as exc:
                 _trace_http(trace_callback, "model_http_error", request.full_url, attempt + 1, error=str(exc))
                 if attempt < attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
+                    time.sleep(min(8.0, 0.5 * (attempt + 1)))
                     continue
-                raise RuntimeError(
+                raise ModelRequestError(
                     "Could not reach the Anthropic-compatible backend.\n"
                     f"Base URL: {self.base_url}\n"
-                    f"Model: {self.model}"
+                    f"Model: {self.model}",
+                    category="transient",
                 ) from exc
             except OSError as exc:
                 _trace_http(trace_callback, "model_http_error", request.full_url, attempt + 1, error=str(exc))
@@ -582,6 +651,7 @@ class AnthropicCompatibleModelClient:
                         "messages": messages + [{"role": "assistant", "content": content}]
                     },
                     metadata=dict(self.last_completion_metadata),
+                    stop_reason=str(data.get("stop_reason") or ""),
                 )
             if text:
                 return text

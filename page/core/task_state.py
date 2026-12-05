@@ -17,6 +17,11 @@ STOP_REASON_FINAL_ANSWER_RETURNED = "final_answer_returned"
 STOP_REASON_STEP_LIMIT_REACHED = "step_limit_reached"
 STOP_REASON_RETRY_LIMIT_REACHED = "retry_limit_reached"
 STOP_REASON_MODEL_ERROR = "model_error"
+# 和 model_error 分开的三个停止原因：密钥/余额、请求被拒、运行环境不一致。
+# 便于运行后按原因统计，也让人一眼看出该处理什么。
+STOP_REASON_AUTH_OR_BALANCE_ERROR = "auth_or_balance_error"
+STOP_REASON_REQUEST_REJECTED = "request_rejected"
+STOP_REASON_RUNTIME_IDENTITY_MISMATCH = "runtime_identity_mismatch"
 STOP_REASON_TOOL_TIMEOUT = "tool_timeout"
 STOP_REASON_APPROVAL_DENIED = "approval_denied"
 STOP_REASON_DELEGATE_FAILED = "delegate_failed"
@@ -88,6 +93,11 @@ class TaskState:
 
     def stop_model_error(self, final_answer=""):
         return self.stop(STOP_REASON_MODEL_ERROR, status=STATUS_FAILED, final_answer=final_answer)
+
+    def stop_model_request(self, stop_reason, final_answer):
+        # auth_or_balance_error / request_rejected：都是模型请求没成功，
+        # 状态按失败记录，和 model_error 同一档。
+        return self.stop(stop_reason, status=STATUS_FAILED, final_answer=final_answer)
 
     def stop_context_overflow(self, final_answer=""):
         return self.stop(STOP_REASON_CONTEXT_OVERFLOW, status=STATUS_FAILED, final_answer=final_answer)

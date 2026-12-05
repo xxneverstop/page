@@ -1,9 +1,10 @@
 import json
+from unittest.mock import patch
 
 import pytest
 
 from page import FakeModelClient, Page, SessionStore, WorkspaceContext
-from page.core.durability.action_journal import InjectedCrash
+from page.core.durability.action_journal import ActionJournal, InjectedCrash
 from page.core.task_state import TaskState
 
 
@@ -119,6 +120,49 @@ def test_interrupted_shell_is_never_automatically_replayed(tmp_path):
     action = only_action(resumed)
     assert action["phase"] == "manual-review-required"
     assert action["decision_reason"] == "shell side effects cannot be proven safe to replay"
+
+
+def test_successful_shell_does_not_block_later_writes_after_reconciliation(tmp_path):
+    # 一次成功的 shell 没有受影响路径。对账时它必须保持“跳过”，
+    # 否则全局决定会变成 refuse，之后的写文件全部被拦。
+    agent = build_agent(tmp_path)
+    sid = session_id(agent)
+    agent.execute_tool("run_shell", {"command": "echo hello", "timeout": 5})
+
+    resumed = build_agent(tmp_path, session_id=sid)
+    action = only_action(resumed)
+    assert action["phase"] == "succeeded"
+    assert action["recovery_decision"] == "skip"
+    assert resumed.recovery_decision["decision"] == "continue"
+
+    result = resumed.execute_tool("write_file", {"path": "after_shell.txt", "content": "written\n"})
+    assert result.metadata["tool_status"] == "ok"
+    assert (tmp_path / "after_shell.txt").read_text(encoding="utf-8") == "written\n"
+
+
+def test_full_reconciliation_runs_once_per_run_not_once_per_turn(tmp_path):
+    # 全量对账要把所有相关文件重读一遍算版本，只在构造时（启动和恢复）做。
+    # 每轮开头只重新评估恢复状态，不重做对账。
+    calls = []
+    original = ActionJournal.reconcile_all
+
+    def counting(self, resume_status=""):
+        calls.append(resume_status)
+        return original(self, resume_status)
+
+    outputs = [
+        '<tool>{"name":"read_file","args":{"path":"README.md"}}</tool>',
+        '<tool>{"name":"list_files","args":{"path":"."}}</tool>',
+        '<tool>{"name":"search","args":{"pattern":"demo"}}</tool>',
+        "<final>done</final>",
+    ]
+    # 补丁要在构造 agent 之前打上：那唯一的一次对账就发生在构造时。
+    with patch.object(ActionJournal, "reconcile_all", counting):
+        agent = build_agent(tmp_path, outputs)
+        agent.ask("three tool turns then answer")
+
+    assert sum(1 for item in agent.session["history"] if item["role"] == "tool") == 3
+    assert len(calls) == 1
 
 
 def test_schema_mismatch_refuses_new_mutation(tmp_path):

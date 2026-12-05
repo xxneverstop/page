@@ -31,6 +31,36 @@ class ModelResponse:
     tool_calls: list[ToolCall] = field(default_factory=list)
     continuation: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
+    # 服务端给的结束原因，原样透传（Anthropic 是 max_tokens / end_turn / ...，
+    # OpenAI Responses 是 incomplete_details.reason 的取值，如 max_output_tokens）。
+    # runtime 只认“被截断”，其余当正常结束。
+    stop_reason: str = ""
+
+
+class ModelRequestError(RuntimeError):
+    """带类别的模型请求失败，让循环能按类别决定怎么停。
+
+    category 取三种值：
+    - auth：密钥或余额问题（401/402），人要介入；
+    - request：请求本身被服务端拒绝（其余 4xx），重试没有意义；
+    - transient：等一等能好（429、5xx、网络错误），适配器内重试，
+      重试耗尽仍然失败时抛出，循环按“模型出错”处理。
+    """
+
+    def __init__(self, message, category="transient", status_code=None):
+        super().__init__(message)
+        self.category = category
+        self.status_code = status_code
+
+
+def classify_http_error(status_code):
+    # 401/402 是“人要介入”：换密钥、充值。429 和 5xx 等一等能好。
+    # 其余 4xx 才是请求本身有问题，重试没有意义。
+    if status_code in {401, 402}:
+        return "auth"
+    if status_code == 429 or status_code >= 500:
+        return "transient"
+    return "request"
 
 
 def parse_json_arguments(value):

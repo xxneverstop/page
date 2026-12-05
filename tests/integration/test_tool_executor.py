@@ -43,7 +43,11 @@ def test_repeated_read_reuses_latest_result_without_touching_workspace(tmp_path)
     args = {"path": "README.md", "start": 1, "end": 1}
     for _ in range(2):
         result = agent.execute_tool("read_file", args)
-        agent.record({"role": "tool", "name": "read_file", "args": args, "content": result.content})
+        # 照 Agent 循环的做法把 metadata 一起记下：里面的 source_hash 是文件版本，
+        # 重复读取时要靠它确认文件没变才复用旧正文。
+        agent.record(
+            {"role": "tool", "name": "read_file", "args": args, "content": result.content, "metadata": dict(result.metadata)}
+        )
 
     cached = agent.execute_tool("read_file", args)
 

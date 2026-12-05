@@ -51,7 +51,8 @@ def test_native_agent_executes_tool_and_returns_plain_text(tmp_path):
     assert "structurally supplied tools" in client.prompts[0]
 
 
-def test_native_multiple_calls_are_retried_without_partial_execution(tmp_path):
+def test_native_multiple_calls_are_executed_in_order(tmp_path):
+    # 模型一轮要调两个工具：两个都执行，结果顺序和调用顺序一致。
     (tmp_path / "README.md").write_text("native\n", encoding="utf-8")
     client = FakeModelClient(
         [
@@ -61,7 +62,7 @@ def test_native_multiple_calls_are_retried_without_partial_execution(tmp_path):
                     ToolCall("call_2", "list_files", {}),
                 ]
             ),
-            ModelResponse(text="Stopped parallel execution safely."),
+            ModelResponse(text="Both calls were executed."),
         ]
     )
     agent = Page(
@@ -71,9 +72,10 @@ def test_native_multiple_calls_are_retried_without_partial_execution(tmp_path):
         tool_protocol="native",
     )
 
-    assert agent.ask("Try two calls") == "Stopped parallel execution safely."
-    assert not any(item["role"] == "tool" for item in agent.session["history"])
-    assert "parallel tool calls are not supported" in agent.session["history"][1]["content"]
+    assert agent.ask("Try two calls") == "Both calls were executed."
+    tool_events = [item for item in agent.session["history"] if item["role"] == "tool"]
+    assert [item["name"] for item in tool_events] == ["read_file", "list_files"]
+    assert [item["call_id"] for item in tool_events] == ["call_1", "call_2"]
 
 
 def test_native_unknown_tool_still_uses_tool_executor_guard(tmp_path):

@@ -119,6 +119,12 @@ def test_run_fixed_benchmark_reports_metadata_and_success_definition(tmp_path):
     assert isinstance(reproducibility["locale"], str)
     assert reproducibility["locale"]
 
+    # 大多数任务以“给出最终回答”结束。声明了 allowed_stop_reasons 的任务
+    # （验证“环境不一致就停下”的那个）可以停在别的原因上。
+    allowed_by_task = {
+        task["id"]: set(task.get("allowed_stop_reasons") or ()) | {"final_answer_returned"}
+        for task in load_benchmark(Path("benchmarks/coding_tasks.json"))["tasks"]
+    }
     for row in artifact["rows"]:
         assert not row["fixture_copy_relpath"].startswith("/")
         assert not row["run_dir_relpath"].startswith("/")
@@ -130,7 +136,13 @@ def test_run_fixed_benchmark_reports_metadata_and_success_definition(tmp_path):
         assert row["verifier_passed"] is True
         assert row["expected_artifact_exists"] is True
         assert row["non_failure_stop_reason"] is True
-        assert row["stop_reason"] == "final_answer_returned"
+        assert row["stop_reason"] in allowed_by_task[row["id"]]
+
+    # 固定基准里只有“环境不一致”这一个任务会停下，其余都给出最终回答。
+    stopped_rows = [row for row in artifact["rows"] if row["stop_reason"] != "final_answer_returned"]
+    assert [row["id"] for row in stopped_rows] == ["workspace_mismatch_resume"]
+    assert stopped_rows[0]["stop_reason"] == "runtime_identity_mismatch"
+    assert stopped_rows[0]["model_requests"] == 0
 
 
 def test_run_fixed_benchmark_covers_recovery_and_durable_contract_rows(tmp_path):

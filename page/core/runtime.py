@@ -49,6 +49,9 @@ DURABLE_MEMORY_LINE_PATTERNS = (
 )
 SECRET_SHAPED_TEXT_PATTERN = re.compile(r"(?i)(\b(api[_ -]?key|token|secret|password)\b|sk-[A-Za-z0-9_-]{6,})")
 TRACE_SCHEMA_VERSION = "page-trace-v2"
+# 服务端表示“输出没写完”的结束原因。Anthropic 用 max_tokens，
+# OpenAI Responses 用 incomplete_details.reason 的取值。
+TRUNCATED_STOP_REASONS = {"max_tokens", "max_output_tokens"}
 
 __all__ = ["Page", "SessionStore"]
 
@@ -71,7 +74,7 @@ class Page:
         secret_env_names=None,
         feature_flags=None,
         allowed_tools=None,
-        tool_protocol="text",
+        tool_protocol="native",
         resume_mode="guarded",
         fault_injection=None,
         trace_detail=False,
@@ -92,7 +95,7 @@ class Page:
         if feature_flags:
             self.feature_flags.update({str(key): bool(value) for key, value in feature_flags.items()})
         self.allowed_tools = self._normalize_allowed_tools(allowed_tools)
-        self.tool_protocol = str(tool_protocol or "text").strip().lower()
+        self.tool_protocol = str(tool_protocol or "native").strip().lower()
         if self.tool_protocol not in {"text", "native"}:
             raise ValueError("tool_protocol must be 'text' or 'native'")
         self.resume_mode = str(resume_mode or "guarded").strip().lower()
@@ -191,6 +194,7 @@ class Page:
                 "status": "blind-unchecked",
                 "stale_paths": [],
                 "runtime_identity_mismatch_fields": [],
+                "runtime_identity_mismatches": [],
                 "stale_summary_invalidations": 0,
             }
             self.session["resume_state"] = state
@@ -301,17 +305,17 @@ class Page:
     def record_native_tool_observation(self, call_id, name, content, is_error=False):
         if self.tool_protocol != "native":
             return
-        # 当前一轮只有一个调用，所以这里是替换而非追加；
-        # 支持同轮多调用时必须改成按调用顺序累积。
+        # 一轮可以有多个调用，结果按执行顺序追加。accept_model_response 会先把
+        # 列表清空，所以这里积累的正好是“当前这一轮”的全部结果。
         state = self.session.setdefault("native_tool_state", {})
-        state["observations"] = [
+        state.setdefault("observations", []).append(
             ToolObservation(
                 call_id=str(call_id or ""),
                 name=str(name or ""),
                 content=str(content),
                 is_error=bool(is_error),
             ).to_dict()
-        ]
+        )
         self.session_path = self.session_store.save(self.session)
 
     def clear_native_tool_state(self):
@@ -420,8 +424,10 @@ class Page:
 
     def _build_prompt_and_metadata(self, user_message):
         refresh = self.refresh_prefix()
+        # 这里只重新评估恢复状态，不重做全量对账：对账要把所有相关文件重读一遍
+        # 算版本，而运行中途绝大多数轮次没发生过中断。全量对账只在构造时
+        # （启动和恢复）做一次；每个工具执行前的单条对账（preflight）不受影响。
         self.resume_state = self.evaluate_resume_state()
-        self.recovery_decision = self.action_journal.reconcile_all(self.resume_state.get("status", ""))
         prompt, metadata = self.context_manager.build(user_message)
         history = list(self.session.get("history", []))
         tool_history = [item for item in history if item.get("role") == "tool"]
@@ -684,11 +690,16 @@ class Page:
 
     def repeated_tool_call(self, name, args):
         # agent 很常见的一种坏循环，是在没有新信息的情况下反复发起同一调用。
-        # 这里只比对最近两条记录，能挡住 A,A，但挡不住 A,B,A 交替重复。
+        # 只比对最近两条，能挡住 A,A，但挡不住 A,B,A 交替重复。
+        # 一轮可以有多个调用，所以最近两条必须来自不同的轮次才算重复：
+        # 同一轮里读两次同一个文件，不代表模型在原地打转。
         tool_events = [item for item in self.session["history"] if item["role"] == "tool"]
         if len(tool_events) < 2:
             return False
         recent = tool_events[-2:]
+        same_turn = recent[0].get("iteration") is not None and recent[0].get("iteration") == recent[1].get("iteration")
+        if same_turn:
+            return False
         return all(item["name"] == name and item["args"] == args for item in recent)
 
     @staticmethod
@@ -722,6 +733,11 @@ class Page:
             "redacted_env": self.detected_secret_env_summary(),
             "action_journal": self.redact_artifact(self.action_journal.summary()),
             "recovery_decision": self.redact_artifact(dict(self.recovery_decision)),
+            # 恢复时发现环境不一致会直接停下，这时没有组装 prompt，
+            # 所以不一致的字段和两边的值要单独写进报告，不能只放在 prompt_metadata 里。
+            "resume_status": self.resume_state.get("status", CHECKPOINT_NONE_STATUS),
+            "runtime_identity_mismatch_fields": list(self.resume_state.get("runtime_identity_mismatch_fields", [])),
+            "runtime_identity_mismatches": list(self.resume_state.get("runtime_identity_mismatches", [])),
             "tool_protocol": self.tool_protocol,
             "tool_signature": self.tool_signature(),
             "provider": getattr(self.model_client, "provider_name", type(self.model_client).__name__),
@@ -858,25 +874,52 @@ class Page:
     def parse_model_response(self, raw):
         if not isinstance(raw, ModelResponse):
             return self.parse(raw)
-        # 当前原生路径只支持一轮一个工具调用；多调用会让整轮进入 retry，
-        # 而不是部分执行。S1 要在这里放开有界、可配对的多调用。
-        if len(raw.tool_calls) > 1:
-            return "retry", self.retry_notice("parallel tool calls are not supported")
+        # 原生路径一轮可以有多个调用。每个调用单独做结构检查：合格的进执行
+        # 列表，不合格的不执行但要回一条错误结果，保证“调用数 = 结果数”。
         if raw.tool_calls:
-            call = raw.tool_calls[0]
-            if not call.name:
-                return "retry", self.retry_notice("native tool call is missing a tool name")
-            if not call.call_id:
-                return "retry", self.retry_notice("native tool call is missing a call id")
-            return "tool", {
-                "name": call.name,
-                "args": dict(call.arguments),
-                "call_id": call.call_id,
-            }
+            return "tool", self.plan_native_calls(raw)
         text = str(raw.text or "").strip()
         if text:
             return self.parse(text)
         return "retry", self.retry_notice("native response contained neither a tool call nor text")
+
+    def plan_native_calls(self, raw):
+        """把一轮原生回复变成按调用顺序排好的执行计划。
+
+        返回一个列表，每个模型调用对应一项，顺序与模型给出的顺序一致：
+        - 合格的调用：{"call_id", "name", "args"}，由循环执行；
+        - 不合格的调用：{"call_id", "name", "content", "is_error": True}，
+          循环不执行，直接把 content 作为这个调用的结果记下去。
+        回复被输出上限截断时，里面所有调用都不执行。
+        """
+        truncated = str(raw.stop_reason or "") in TRUNCATED_STOP_REASONS
+        plan = []
+        for call in raw.tool_calls:
+            problem = ""
+            if truncated:
+                problem = "the model response was truncated by the output limit"
+            elif not call.name:
+                problem = "the tool name is missing"
+            elif not call.call_id:
+                problem = "the call id is missing"
+            if not problem:
+                plan.append({"call_id": call.call_id, "name": call.name, "args": dict(call.arguments)})
+                continue
+            # 固定格式的错误结果：先说没执行和原因，再给下一步建议。
+            advice = (
+                "Send the call again with a complete payload."
+                if truncated
+                else "Send the call again with the required fields."
+            )
+            plan.append(
+                {
+                    "call_id": str(call.call_id or ""),
+                    "name": str(call.name or "unknown"),
+                    "content": f'Tool call "{call.name or "unknown"}" was not executed: {problem}. {advice}',
+                    "is_error": True,
+                }
+            )
+        return plan
 
     @staticmethod
     def retry_notice(problem=None):

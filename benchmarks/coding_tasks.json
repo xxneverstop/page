@@ -119,6 +119,7 @@
       "expected_artifact": "README.md exists after workspace mismatch recovery",
       "verifier": "python3 -c \"import json; from pathlib import Path; report = json.loads(next(Path('.page/runs').glob('*/report.json')).read_text(encoding='utf-8')); trace = [json.loads(line) for line in next(Path('.page/runs').glob('*/trace.jsonl')).read_text(encoding='utf-8').splitlines()]; assert report['prompt_metadata']['resume_status'] == 'workspace-mismatch'; assert any(event.get('event') == 'runtime_identity_mismatch' for event in trace)\"",
       "category": "recovery",
+      "allowed_stop_reasons": ["runtime_identity_mismatch"],
       "setup": {
         "kind": "workspace_mismatch"
       }

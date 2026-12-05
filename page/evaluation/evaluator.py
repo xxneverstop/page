@@ -594,7 +594,10 @@ class BenchmarkEvaluator:
 
         within_budget = task_state.tool_steps <= int(task["step_budget"])
         verifier_passed = verifier.returncode == 0
-        non_failure_stop_reason = task_state.stop_reason == STOP_REASON_FINAL_ANSWER_RETURNED
+        # 默认只认“给出最终回答”。个别任务（比如验证“环境不一致就停下”）
+        # 可以在定义里用 allowed_stop_reasons 声明其他可接受的停止原因。
+        allowed_stop_reasons = set(task.get("allowed_stop_reasons") or ()) | {STOP_REASON_FINAL_ANSWER_RETURNED}
+        non_failure_stop_reason = task_state.stop_reason in allowed_stop_reasons
         passed = within_budget and verifier_passed and expected_artifact_exists and non_failure_stop_reason
         failure_category = None if passed else self._failure_category(
             within_budget=within_budget,

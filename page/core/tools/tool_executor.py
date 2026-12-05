@@ -136,19 +136,28 @@ class ToolExecutor:
 
         if agent.repeated_tool_call(name, args):
             if name == "read_file":
-                # 命中重复读取时直接复用 history 正文，但 source_hash 是“现在”算的。
-                # 文件若在这期间被改过，正文和 hash 描述的不是同一版本，下一轮的
-                # 过期过滤会把旧内容误判为仍然有效。
+                # 复用旧正文的前提是文件没变：上次读取时记的版本（source_hash）
+                # 必须等于文件现在的版本。否则这条记录会“正文旧、版本新”，
+                # 下一轮的过期过滤会把旧内容误判为仍然有效。
+                # 记录里没有版本号时无法确认，同样不复用。
+                previous = next(
+                    (
+                        dict(item.get("metadata", {}) or {})
+                        for item in reversed(agent.session.get("history", []))
+                        if item.get("role") == "tool" and item.get("name") == name and item.get("args") == args
+                    ),
+                    {},
+                )
                 cached = next(
                     (
-                        item.get("content", "")
+                        str(item.get("content", ""))
                         for item in reversed(agent.session.get("history", []))
                         if item.get("role") == "tool" and item.get("name") == name and item.get("args") == args
                     ),
                     "",
                 )
-                if cached:
-                    source_hash = memorylib.file_freshness(args.get("path", ""), agent.root)
+                source_hash = memorylib.file_freshness(args.get("path", ""), agent.root)
+                if cached and source_hash and previous.get("source_hash") == source_hash:
                     return ToolExecutionResult(
                         content=(
                             "cached verified read; do not repeat the same read again. "

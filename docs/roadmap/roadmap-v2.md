@@ -1,8 +1,8 @@
 # Page Roadmap v2 — Coding Agent Harness & Evaluation Lab
 
-> 更新日期：2026-12-02
+> 更新日期：2026-12-03
 > 代码基线：[`926ea0e`](https://github.com/xxneverstop/page/commit/926ea0e)（`master`）  
-> 参考实现：[Pi](https://github.com/earendil-works/pi) `v1.7.0`（[`fb0fe82`](https://github.com/earendil-works/pi/commit/fb0fe823539f6d04850f6e34748c01f01f212e1f)，2026-11-27 发布），取舍见[参考 Pi 的范围](#参考-pi-的范围)  
+> 参考实现：[Pi](https://github.com/earendil-works/pi) `v1.7.0`（[`fb0fe82`](https://github.com/earendil-works/pi/commit/fb0fe823539f6d04850f6e34748c01f01f212e1f)，2026-11-27 发布），取舍见[参考 Pi 的范围](#参考-pi-的范围)；其他对照项目的清单和引用版本见[参考项目规范](../references.md)  
 > 本文件是开发和验收依据。原版路线图已归档。执行前核对实际 HEAD、工作区改动和测试结果，按阶段记录已完成的证据。
 
 ## 项目定位与首轮目标
@@ -56,6 +56,12 @@ S1 要修的四个已知问题里，两个的根因已经在代码里定位：�
 
 S0A 和 S0B 已完成。当前推进 S1；迁移后优先完成 S1，随后实施 S2/S3。评测基础从 S1 开始准备，S4 的单动作恢复可与 S2/S3 穿插，完整恢复在上下文和协议规则明确后验收。正式样本在报告所引用的机制和评测条件通过后运行。
 
+### 问题的价值分级
+
+用 `my-value-context` 判断问题要查多深。修法已经由项目约定明确时，按约定修复并验证。
+
+比如进程崩溃后不确定工具是否已经执行，先查动作日志和已保存的执行结果。查清发生了什么后，如果还要决定恢复时怎么对账、何时能重试，再参考 Pi 的做法，比较方案各自的条件和代价。
+
 ### Viewer 贯穿验收
 
 | 阶段 | Page Agent Execution Inspector 的观察重点 |
@@ -69,6 +75,8 @@ S0A 和 S0B 已完成。当前推进 S1；迁移后优先完成 S1，随后实�
 | S7 | 按需补充数据源、筛选能力、性能和展示细节 |
 
 Viewer 读取真实运行工件并保持只读。缺少实现或采集字段时显示 `unknown`，不把合成事件当作运行能力证据。每个阶段的验收记录应能从 Task、Run、Iteration 和关联事件回到原始 Trace。
+
+对照 [Codex 的 Rollout Trace](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/rollout-trace/README.md) `rust-v0.173.0`：它把设计选择写成「先记录，后解释」——运行时只按顺序写原始事件，解释成图形结构的事交给离线的 reducer。Page 的 `trace.jsonl` 和 Viewer 是同一个分工，沿用。它的「只允许录制它的那个二进制回放」这条不借鉴：Page 的 Trace 格式有公开字段说明，由 [Page Trace Format](../../TRACE_FORMAT.md) 约束兼容性。
 
 ## S0A — 环境、基线与真实任务探索
 
@@ -150,7 +158,8 @@ page/                          # 仓库根
 
 ## S1 — Agent Loop、工具编排与正常链路（P0）
 
-> 参考 Pi：[Agent Core 的工具执行](https://github.com/earendil-works/pi/blob/v1.7.0/packages/agent/README.md#with-tool-calls)和 [`prepareRequest` / `finishTurn`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/agent/README.md#request-preparation-and-turn-finalization)。
+> 参考 Pi：[Agent Core 的工具执行](https://github.com/earendil-works/pi/blob/v1.7.0/packages/agent/README.md#with-tool-calls)和 [`prepareRequest` / `finishTurn`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/agent/README.md#request-preparation-and-turn-finalization)。  
+> 对照 [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/agents/default.py) `v2.4.6`：循环能多简单，停机条件怎么设。
 
 **问题。** 模型能否依据本轮的工具和测试结果推进任务，并在无进展或预算耗尽时停下？
 
@@ -160,11 +169,16 @@ page/                          # 仓库根
 - **整轮先校验，再执行。** 借鉴 Pi：一轮里的每个调用先过结构检查（工具名、`call_id`、参数类型），任何一个不合格就整轮不执行并返回 `retry`。这样不会出现“第 1 个调用已改了文件，第 2 个调用才发现畸形”的半执行状态。
 - **结果按模型给出的顺序回填。** Page 只做顺序执行，所以这条自然成立；写进规则是为了将来若引入并行执行，也不会破坏原生协议的配对。Pi 在并行模式下同样按助手消息里的原始顺序保存工具结果。
 - 复用已有步数控制和重复调用检查，区分有实质进展的同参读取与无效循环。任务、模型、工具和验收超时及累计预算与 S5 共用规则。
+- **停机条件各自计数。** 对照 mini-swe-agent：它分别限制步数、费用、总时长和连续格式错误次数，任何一项触发都停下，并在结果里写明是哪一项。Page 已有工具步数和模型轮数两条，沿用；费用和时长在 S5 补齐，不在这一阶段新增。
+- **审批放在循环里还是外壳上。** mini-swe-agent 的核心 `DefaultAgent` 不做工具校验和审批，审批只在交互模式的 `InteractiveAgent` 里，按命令正则白名单决定是否询问。Page 把白名单、参数校验和审批放在工具执行器里，批量评测和交互走同一条路径。这一点保留。
+- **工具反馈要带上有用的那一段。** Pi 的 `bash` 超限时保留输出的尾部，并把完整输出另存为文件。Page 的 [`clip`](../../page/core/workspace.py) 目前保留开头、丢掉末尾，测试报错通常在末尾。验收真实任务时如果模型因为看不到报错而修不对，按[待确认的对照点](../references.md#待确认的对照点)处理。
 - **验收。** 固定样本能从测试失败进入第二次修复并通过独立验收，原生结果按顺序准确配对。越界工具、预算耗尽和未知副作用按预期停止，已有单调用保持兼容。
 
 ## S2 — Context Engineering（P0，重点，亮点方向二）
 
-> 参考 Pi：[Compaction Reference](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/compaction.md)，重点读「How It Works」「Cut Point Rules」「Summary Format」三节；实现见 [`compaction.ts`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/compaction/compaction.ts)。
+> 参考 Pi：[Compaction Reference](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/compaction.md)，重点读「How It Works」「Cut Point Rules」「Summary Format」三节；实现见 [`compaction.ts`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/compaction/compaction.ts)。  
+> 对照 [OpenHands SDK](https://github.com/OpenHands/software-agent-sdk/blob/v1.66.0/openhands-sdk/openhands/sdk/context/condenser/README.md) `v1.66.0`：压缩能从哪里切，切不了怎么办。  
+> 对照 [Aider](https://github.com/Aider-AI/aider/blob/v0.86.0/aider/website/docs/repomap.md) `v0.86.0`：进上下文之前怎么选内容。
 
 **问题。** 在有限预算下，怎样让模型看到当前有效的代码、约束和进度，并能证明这些信息进入实际请求？
 
@@ -176,23 +190,28 @@ page/                          # 仓库根
 6. **文件版本感知。** 读取内容和来源版本取自同一快照。只有能够核验原来源且文件版本一致时复用。为摘要记录可定位的文件/版本来源，修改、删除或版本不明时失效，重新获取依据。第一版只处理明确的文件依赖。
 7. **Provider 续接。** 本地 Prompt 过滤、压缩或注入 Skill 后，核对实际 Provider 请求及它引用的先前状态。原生续接可能走工具结果或历史消息路径。状态可信时保留配对，需刷新时从可验证的本地记录重建合规请求，无法安全重建时给出明确停止原因。
 8. **溢出恢复（可选，S5 的 E1 需要时做）。** 现有实现遇到 Provider 报上下文超长没有专门处理。借鉴 Pi：Provider 报超长时压缩一次再重试一次，仍失败才停机。截断点不能落在工具结果上，工具结果必须和它的调用在一起。
+9. **切点由不变量决定，不按位置硬切。** 对照 OpenHands SDK：它把「哪里不能切」写成几条可计算的属性，每条属性给出允许切的位置，全部属性的交集才是真正的切点。S1 做完同轮多调用后，第 8 条要补上第二条：**同一轮模型给出的多个工具调用，要删就一起删**，不能只删其中一个。第一版只实现这两条，不引入它的属性框架。
+10. **分清软触发和硬触发。** 对照 OpenHands SDK：超过预算是软触发，这一步找不到合规切点就保留原样，等下一步再试；Provider 报上下文超长是硬触发，必须切。现有实现在受保护段超预算时抛 `ProtectedContextOverflow` 停机，属于硬触发，保留。有一处有意不照抄：它的硬触发切不了时，会把系统提示词以外的全部事件交给模型压成一份摘要，失败就把每条事件截短两成再试。Page 在这里选择停机并写明原因，因为第 3 条已经规定摘要失败时不写入不可靠的摘要，硬塞一份可能丢掉关键约束的摘要不如明确停下。
 
 **验收。** 选一个原生协议捕获实际请求。在有噪声或长日志的任务里，核对预算、必要约束和近期调用仍有效。模拟停机期间文件被修改，核对续接请求使用新读取结果，或明确停止。S4 联合验证真实进程重启。保留同一快照下现有策略与优化策略的对照入口，S5 比较效果。[当前续接实现](../../page/core/providers/clients.py)
 
 ## S3 — 最小 Skill Engineering（P0，重点，亮点方向二）
 
-> 参考 Pi：[Skills](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/skills.md)，实现见 [`skills.ts`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/skills.ts)。它实现 [Agent Skills 规范](https://agentskills.io/specification)，`SKILL.md` 的 frontmatter 字段可直接沿用。
+> 参考 Pi：[Skills](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/skills.md)，实现见 [`skills.ts`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/skills.ts)。它实现 [Agent Skills 规范](https://agentskills.io/specification)，`SKILL.md` 的 frontmatter 字段可直接沿用。  
+> 对照 [OpenHands SDK](https://github.com/OpenHands/software-agent-sdk/blob/v1.66.0/openhands-sdk/openhands/sdk/context/README.md) `v1.66.0`：Skill 靠什么触发。
 
 **问题。** 在固定任务和预算下，任务相关的指导能否减少无效探索或提升验收通过表现？
 
 - 先做一份可验证的本地 `SKILL.md`，例如 Bugfix 工作流程。第二份按任务覆盖需要增加。以名称、描述和路径定位资源，显式选中后才读取正文，未选中的内容不进入请求。自动选择留给后续有证据的需求。
 - 固定来源、版本与内容 Hash，记录实际注入与裁剪情况。Skill 单列预算并计入 S2 总输入预算。路径和大小有界，工具权限和审批由 Harness 决定。首版只加载受控文本和需要的本地参考内容。
 - **渐进披露是这一阶段的核心证据。** Pi 的做法是启动时只把每个 Skill 的名称、描述和路径放进系统提示词，正文等模型按需读取。Page 首版用显式选择，但验收标准相同：未被选中的 Skill 正文不进入任何一次实际请求。区别于“把说明书整段塞进 system prompt”的就是这一条。
+- **三种触发方式的对照。** OpenHands SDK 同时支持三种：`trigger` 为空的 Skill 把全文放进系统提示词、始终生效；带 `KeywordTrigger` 的按用户消息里的关键词命中后注入；AgentSkills 格式的只列出名称和描述，等模型按需调用。第三种和 Pi 的做法是同一个思路，Page 首版的显式选择验收标准与它相同。前两种不做：始终生效等于把正文常驻进每次请求，关键词触发选错了没有记录可查。
 - **验收。** 同一配置可重复开启或关闭 Skill，实际请求与记录一致，来源和预算可追溯。**未选中的 Skill 正文不出现在任何一次捕获的 Provider 请求体里。** 准备适用及不适用的任务给 S5 做配对，保留可能变差的结果。
 
 ## S4 — 可靠执行与任务恢复（P0，精简，亮点方向一）
 
-> 参考 Pi：[Durable README](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md)，重点读「Persist and Resume」「Failures and Recovery」「Tools」「Hooks」。注意该包在 Pi 内仍标注为实验性，API 会变，Page 只借鉴规则，不跟随它的接口。
+> 参考 Pi：[Durable README](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md)，重点读「Persist and Resume」「Failures and Recovery」「Tools」「Hooks」。注意该包在 Pi 内仍标注为实验性，API 会变，Page 只借鉴规则，不跟随它的接口。  
+> 对照 [Codex](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/protocol/src/protocol.rs) `rust-v0.173.0`：审批和沙箱分别负责什么。
 
 **问题。** 工具已经改了文件，进程却在提交结果或推进对话时退出，Agent 怎样继续原任务？
 
@@ -215,10 +234,14 @@ page/                          # 仓库根
 - 从持久化证据补齐模型历史及原工具结果。恢复后的下一次 Provider 请求须将结果交给原调用，保留 S2/S3 的文件版本、约束和 Skill 规则。续接不可用时从可核验记录重建，无法确认时停止。
 - **Shell 的结果语义保持现有设计。** Pi 的 `bash` 只把输出的尾部给模型，非零退出码算错误结果但输出照样返回。Page 的 `run_shell` 已经区分“非零且有文件改动”（`partial_success`）和“非零无改动”（`error`），比 Pi 更细，恢复判定要用上这个区分，不改。
 - 首版限定单机、单 Agent、单工作区和进程退出。优先验证现有会话 JSON 的提交边界，S4 开始时定下一种权威存储。具体字段、状态转换和选型写入开发 Plan。如果文件方案难以满足本地提交规则，再考虑 SQLite。Pi 的 JSONL 后端自己也说明“全历史放在内存，长时间运行的 Agent 请用 SQLite”，单机单会话的 Page 暂时不需要。外部副作用仍按工具对账。
+- **审批挡不住什么，要写进恢复判定。** 对照 Codex：它把沙箱策略（不限制、只读、工作区可写、外部沙箱）和审批策略（按需询问、从不、细粒度等）定义成两个互相独立的枚举，沙箱由操作系统层强制执行。Page 没有沙箱，审批只决定“要不要问用户”，不限制命令能碰到什么。因此 `run_shell` 一律不自动重放这条规则不改：没有沙箱时，重放一条 Shell 的后果无法约束。
 
 **验收。** 确定性故障矩阵覆盖执行前保存失败、写后未提交、结果已提交但观察或 Checkpoint 落后、未知 Shell、外部编辑和损坏状态，另加“同一故障点连续触发直到达到重启上限”。用独立进程覆盖关键窗口，并测试恢复中再次退出。核对文件、调用次数、剩余预算和实际 Provider 请求，证明结果只补一次、修改不会误做第二次、崩溃循环会终止。保留故障前后 Trace、Journal 和独立验收。
 
 ## S5 — Agent Evaluation & Optimization（P0，重点）
+
+> 参考 Pi：[evals](https://github.com/earendil-works/pi/blob/v1.7.0/packages/evals/README.md)，配对实验的口径见下方「首轮实验」。  
+> 对照 [SWE-agent](https://github.com/SWE-agent/SWE-agent/blob/v1.1.0/sweagent/agent/history_processors.py) `v1.1.0` 和 [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/docs/usage/output_files.md) `v2.4.6`：批量评测留什么工件，裁剪怎样兼顾缓存。
 
 **问题。** 上下文、Skill 和恢复策略，分别怎样影响完成质量、成本与安全？
 
@@ -250,6 +273,11 @@ E1–E3 可复用同一批任务中事先选定的代表子集。先做小批配
 - **一次重复不能说明稳定性**，重复次数必须显式给出。
 
 这几条和本节验收里“小样本披露原始分子、分母和限制”是同一个意思，E1–E3 的报告沿用。
+
+另外两处对照 mini-swe-agent 和 SWE-agent，都不改变本节的验收口径：
+
+- **工件把配置和结果放在一起。** mini-swe-agent 的 `.traj.json` 在 `info` 里同时保存累计模型调用量、累计费用、Agent / 模型 / 环境各自的类型名和完整配置、退出状态，后面才是完整消息。Page 的 `report.json` 已有 `provider`、`model`、`tool_protocol`、停止原因、工具步数和模型轮数，但用量只有最后一轮的，也没有 `max_steps` 和功能开关。E0 起补上累计用量和实际生效的配置，让一个样本能自解释。
+- **裁剪节奏要照顾缓存。** SWE-agent 裁掉旧的工具输出时，不是每步都重新裁一遍，而是每隔 `polling` 步才调整一次保留数量，注释里写明的原因是「每改一次历史，缓存就要全部重建」。S2 的压缩触发点同样是这个取舍，E1 对比两种策略时要把缓存命中一并记下来。
 
 ### 验收
 
@@ -331,3 +359,12 @@ Pi 根目录的 [AGENTS.md](https://github.com/earendil-works/pi/blob/v1.7.0/AGE
 - [`evals`](https://github.com/earendil-works/pi/blob/v1.7.0/packages/evals/README.md)：配对评测的做法，对应 `page/evaluation/`。
 
 各阶段优先以 Page 的现有代码、实际请求、测试和实验工件确定行为；Pi 的文档用于在动手前弄清规则，不作为 Page 行为的证据。
+
+### 其他参考项目的范围
+
+Pi 之外的项目只在具体问题上做对照，清单、引用版本和 Page 与它们的已知差异统一记在[参考项目规范](../references.md)，这里不重复。各阶段开头标了对应的对照项目。以下能力来自这些项目，同样明确不进入交付范围：
+
+- **操作系统级沙箱**（Codex）：依赖 bubblewrap、seccomp 等平台能力，Page 是单机 Windows 学习项目，靠容器做 S5 的评测隔离即可。
+- **仓库地图的 tree-sitter 加 PageRank 实现**（Aider）：引入多份第三方依赖，和零运行时依赖冲突。只借「给模型一张带签名的仓库地图、按预算裁剪」这个想法，是否需要由 S2 的实验决定。
+- **多 Agent、插件系统、Agent Server 和 REST / WebSocket 接口**（OpenHands SDK、Codex）：和单 Agent、本地执行的首轮范围无关。
+- **多套模型后端封装和 YAML 工具配置系统**（SWE-agent）：Page 的 Provider 自己维护，工具显式注册，不做可插拔的工具包。

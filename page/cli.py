@@ -300,10 +300,12 @@ def build_agent(args):
     configured_secret_names = _configured_secret_names(args)
     store = SessionStore(workspace.repo_root + "/.page/sessions")
     model = _build_model_client(args)
-    tool_protocol = getattr(args, "tool_protocol", "text")
+    tool_protocol = getattr(args, "tool_protocol", "native")
     trace_detail = getattr(args, "trace_detail", False)
+    # Ollama 不支持原生工具调用。用户显式选了 native 时自动退回 text，
+    # 不报错：默认值现在是 native，用默认参数跑 Ollama 不应该失败。
     if tool_protocol == "native" and getattr(model, "provider_name", "") == "ollama":
-        raise ValueError("native tool protocol is only supported by openai/anthropic-compatible providers")
+        tool_protocol = "text"
     session_id = args.resume
     if session_id == "latest":
         session_id = store.latest()
@@ -370,8 +372,8 @@ def build_arg_parser():
     parser.add_argument(
         "--tool-protocol",
         choices=("text", "native"),
-        default="text",
-        help="Tool-call protocol. Text preserves the existing tag format; native uses provider tool calls.",
+        default="native",
+        help="Tool-call protocol. native uses provider tool calls; text uses the tag format. Ollama always uses text.",
     )
     parser.add_argument("--temperature", type=float, default=0.2, help="Sampling temperature sent to Ollama.")
     parser.add_argument("--top-p", type=float, default=0.9, help="Top-p sampling value sent to Ollama.")

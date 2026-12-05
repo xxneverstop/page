@@ -6,6 +6,16 @@ import urllib.error
 import pytest
 
 from page import AnthropicCompatibleModelClient, OllamaModelClient, OpenAICompatibleModelClient
+from page.core.providers.tool_calling import ModelRequestError
+
+
+TOOL_DEFINITIONS = [
+    {
+        "name": "read_file",
+        "description": "Read a file.",
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+    }
+]
 
 
 def test_ollama_client_posts_expected_payload():
@@ -385,18 +395,158 @@ def test_http_trace_records_actual_body_once_without_credentials(http_trace_clie
 
 
 def test_http_trace_records_http_error_body_before_raising(http_trace_client):
-    body = '{"error": "rate limited"}'
+    body = '{"error": "bad request"}'
     response = _TraceResponse(body)
-    error = urllib.error.HTTPError("https://example.test", 429, "Too Many Requests", {}, response)
+    error = urllib.error.HTTPError("https://example.test", 400, "Bad Request", {}, response)
     events = []
-    with patch("urllib.request.urlopen", side_effect=error):
-        with pytest.raises(RuntimeError, match="HTTP 429"):
+    with patch("urllib.request.urlopen", side_effect=error) as urlopen:
+        with pytest.raises(RuntimeError, match="HTTP 400") as exc_info:
             http_trace_client.complete("hello", 42, trace_callback=lambda name, data: events.append((name, data)))
 
+    assert urlopen.call_count == 1
     assert response.read_count == 1
     assert [name for name, _ in events] == ["model_http_request", "model_http_response"]
-    assert events[1][1]["status"] == 429
+    assert events[1][1]["status"] == 400
     assert events[1][1]["body"] == body
+    # Ollama 适配器这次不改，仍然抛普通 RuntimeError；另外两个带上错误类别。
+    if not isinstance(http_trace_client, OllamaModelClient):
+        assert exc_info.value.category == "request"
+        assert exc_info.value.status_code == 400
+
+
+def test_rate_limit_is_retried_with_backoff_then_succeeds(classified_trace_client):
+    # 429 属于“等一等能好”：前两次被限流，第三次成功。没有 Retry-After 头，
+    # 等待时间翻倍递增：0.5 秒、1 秒。
+    ok_body = {
+        "content": [{"type": "text", "text": "ok"}],
+        "output_text": "ok",
+    }
+    limited = urllib.error.HTTPError(
+        "https://example.test", 429, "Too Many Requests", {}, _TraceResponse('{"error": "rate limited"}')
+    )
+
+    with patch("page.core.providers.clients.time.sleep") as sleep:
+        with patch("urllib.request.urlopen", side_effect=[limited, _TraceResponse(json.dumps(ok_body))]) as urlopen:
+            assert classified_trace_client.complete("hello", 42) == "ok"
+
+    assert urlopen.call_count == 2
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5]
+
+
+def test_retry_honors_server_retry_after_header(classified_trace_client):
+    # 服务端明确说了等多久，就按它等，不用本地的翻倍递增。
+    ok_body = {"content": [{"type": "text", "text": "ok"}], "output_text": "ok"}
+    limited = urllib.error.HTTPError(
+        "https://example.test", 429, "Too Many Requests", {"Retry-After": "3"}, _TraceResponse('{"error": "x"}')
+    )
+
+    with patch("page.core.providers.clients.time.sleep") as sleep:
+        with patch("urllib.request.urlopen", side_effect=[limited, _TraceResponse(json.dumps(ok_body))]):
+            assert classified_trace_client.complete("hello", 42) == "ok"
+
+    assert [call.args[0] for call in sleep.call_args_list] == [3.0]
+
+
+def test_retry_gives_up_when_server_asked_to_wait_too_long(classified_trace_client):
+    # 服务端要求等超过 60 秒：不再重试，直接抛出，不让一次请求卡太久。
+    limited = urllib.error.HTTPError(
+        "https://example.test", 429, "Too Many Requests", {"Retry-After": "120"}, _TraceResponse('{"error": "x"}')
+    )
+
+    with patch("page.core.providers.clients.time.sleep") as sleep:
+        with patch("urllib.request.urlopen", side_effect=limited) as urlopen:
+            with pytest.raises(ModelRequestError, match="HTTP 429") as exc_info:
+                classified_trace_client.complete("hello", 42)
+
+    assert urlopen.call_count == 1
+    sleep.assert_not_called()
+    assert exc_info.value.category == "transient"
+
+
+def test_auth_error_stops_after_a_single_request(classified_trace_client):
+    # 401 是密钥问题，重试没有意义：请求一次就停下。
+    unauthorized = urllib.error.HTTPError(
+        "https://example.test", 401, "Unauthorized", {}, _TraceResponse('{"error": "invalid api key"}')
+    )
+
+    with patch("page.core.providers.clients.time.sleep") as sleep:
+        with patch("urllib.request.urlopen", side_effect=unauthorized) as urlopen:
+            with pytest.raises(ModelRequestError) as exc_info:
+                classified_trace_client.complete("hello", 42)
+
+    assert urlopen.call_count == 1
+    sleep.assert_not_called()
+    assert exc_info.value.category == "auth"
+
+
+@pytest.fixture(params=("openai", "anthropic"))
+def classified_trace_client(request):
+    # 只有两个支持原生协议的适配器做了错误分类；Ollama 适配器不在这次范围内。
+    client_class = OpenAICompatibleModelClient if request.param == "openai" else AnthropicCompatibleModelClient
+    return client_class("test-model", "https://example.test", "trace-api-key", 0.0, 30)
+
+
+def test_http_error_is_classified_for_the_loop(classified_trace_client):
+    # 循环按类别决定怎么停：401/402 要人介入，429 和 5xx 等一等能好，
+    # 其余 4xx 是请求本身有问题。
+    def error_for(status):
+        return urllib.error.HTTPError("https://example.test", status, "err", {}, _TraceResponse('{"error": "x"}'))
+
+    with patch("urllib.request.urlopen", side_effect=error_for(401)):
+        with pytest.raises(ModelRequestError) as unauthorized:
+            classified_trace_client.complete("hello", 42)
+
+    with patch("urllib.request.urlopen", side_effect=error_for(402)):
+        with pytest.raises(ModelRequestError) as out_of_credits:
+            classified_trace_client.complete("hello", 42)
+
+    with patch("urllib.request.urlopen", side_effect=error_for(400)):
+        with pytest.raises(ModelRequestError) as rejected:
+            classified_trace_client.complete("hello", 42)
+
+    with patch("urllib.request.urlopen", side_effect=error_for(429)):
+        with pytest.raises(ModelRequestError) as rate_limited:
+            classified_trace_client.complete("hello", 42)
+
+    with patch("urllib.request.urlopen", side_effect=error_for(500)):
+        with patch("page.core.providers.clients.time.sleep"):
+            with pytest.raises(ModelRequestError) as server_error:
+                classified_trace_client.complete("hello", 42)
+
+    assert unauthorized.value.category == "auth"
+    assert out_of_credits.value.category == "auth"
+    assert rejected.value.category == "request"
+    assert rate_limited.value.category == "transient"
+    assert server_error.value.category == "transient"
+    assert unauthorized.value.status_code == 401
+
+
+def test_native_response_carries_stop_reason():
+    # 截断的回复必须把结束原因带出来，循环据此拒绝执行里面的工具调用。
+    anthropic_body = {
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "README.md"}}],
+        "stop_reason": "max_tokens",
+    }
+    openai_body = {
+        "id": "resp_1",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{}"}],
+    }
+    openai_done = {"id": "resp_2", "status": "completed", "output": [], "output_text": "done"}
+
+    anthropic = AnthropicCompatibleModelClient("test", "https://example.test", "k", None, 10)
+    openai = OpenAICompatibleModelClient("test", "https://example.test", "k", None, 10)
+    with patch("urllib.request.urlopen", return_value=_TraceResponse(json.dumps(anthropic_body))):
+        anthropic_response = anthropic.complete("prompt", 512, tools=TOOL_DEFINITIONS)
+    with patch("urllib.request.urlopen", return_value=_TraceResponse(json.dumps(openai_body))):
+        openai_response = openai.complete("prompt", 512, tools=TOOL_DEFINITIONS)
+    with patch("urllib.request.urlopen", return_value=_TraceResponse(json.dumps(openai_done))):
+        openai_done_response = openai.complete("prompt", 512, tools=TOOL_DEFINITIONS)
+
+    assert anthropic_response.stop_reason == "max_tokens"
+    assert openai_response.stop_reason == "max_output_tokens"
+    assert openai_done_response.stop_reason == ""
 
 
 def test_http_trace_records_each_connection_attempt_without_changing_retries(http_trace_client):

@@ -2,7 +2,7 @@
 
 Page 是一个用 Python 实现的本地代码智能体 Agent Harness。它不追求做完整 IDE，而是把模型调用、工具执行、上下文治理、记忆、恢复和运行审计拆成可理解、可测试的最小运行框架。
 
-它同时是一个学习型项目：每个设计都要能指向源码、测试和可复跑的实验工件。后续开发的方向和验收标准见 [Roadmap v2](docs/roadmap/roadmap-v2.md)，设计上参考开源 Agent Harness [Pi](https://github.com/earendil-works/pi) 的做法，取舍见 Roadmap 的[参考 Pi 的范围](docs/roadmap/roadmap-v2.md#参考-pi-的范围)。
+它同时是一个学习型项目：每个设计都要能指向源码、测试和可复跑的实验工件。后续开发的方向和验收标准见 [Roadmap v2](docs/roadmap/roadmap-v2.md)。设计上以开源 Agent Harness [Pi](https://github.com/earendil-works/pi) 为主参考，并在具体问题上对照 mini-swe-agent、OpenHands SDK、Codex 等项目，Pi 的取舍见 Roadmap 的[参考 Pi 的范围](docs/roadmap/roadmap-v2.md#参考-pi-的范围)，完整的对照清单见[参考项目规范](docs/references.md)。
 
 ## 它解决什么问题
 
@@ -67,13 +67,13 @@ python -m page "概述当前项目的目录结构"
 
 `openai` 后端使用 Responses API，请将 `PAGE_OPENAI_API_BASE` 设置为支持 `/responses` 的基础地址；仅支持 `/chat/completions` 的服务无法直接接入。`anthropic` 和 `deepseek` 后端使用 Anthropic-compatible Messages API。
 
-默认使用文本工具协议；OpenAI/Anthropic-compatible 后端（含 DeepSeek 接入）可显式启用原生 Tool Calling：
+默认使用原生工具协议（native Tool Calling），需要后端支持对应的工具调用字段；OpenAI-compatible（Responses API）和 Anthropic-compatible 后端（含 DeepSeek 接入）均可使用：
 
 ```powershell
-python -m page --provider openai --tool-protocol native "Inspect this repository"
+python -m page "概述当前项目的目录结构"
 ```
 
-原生协议需要服务端支持对应的工具调用字段；不支持时使用 `--tool-protocol text`。当前 Ollama 接入只支持文本工具协议。
+不支持时用 `--tool-protocol text` 切换到文本工具协议。Ollama 接入只支持文本工具协议，选择它时会自动退回 text。
 
 ## 会话恢复与验证
 
@@ -83,7 +83,7 @@ python -m page --provider openai --tool-protocol native "Inspect this repository
 python -m page --resume latest
 ```
 
-也可使用 `--resume <session_id>` 指定会话。恢复时保持原来的后端、模型和工具协议配置；原生协议会话需继续传入 `--tool-protocol native`。框架会核对 checkpoint、工作区及动作日志，再决定继续执行或要求人工复核。
+也可使用 `--resume <session_id>` 指定会话。恢复时保持原来的后端、模型和工具协议配置；原生协议会话可用默认参数恢复，文本协议会话需继续传入 `--tool-protocol text`。框架会核对 checkpoint、工作区及动作日志，再决定继续执行、停下等人确认或要求人工复核。运行环境（后端、模型、协议、步数预算等）与检查点不一致时，运行会直接停下并说明哪几项不一致，不请求模型也不改文件；改回原配置后重新发起即可。
 
 在已同步的环境中运行离线恢复演示、快速回归或完整回归：
 
@@ -149,7 +149,8 @@ python scripts/watch_trace.py
 ## 能力边界
 
 - 当前主体是本地单用户 CLI，不是生产级多租户平台；
-- 上下文预算按字符估算，压缩目前是截断而不是模型生成的摘要；原生工具协议一轮只执行一个工具调用，同轮多个调用会让整轮重试。这两点在 Roadmap 的 S1、S2 中改进；
+- 上下文预算按字符估算，压缩目前是截断而不是模型生成的摘要，这一点在 Roadmap 的 S2 中改进；
+- 原生工具协议按顺序执行同一轮里的多个工具调用，不做并行执行。回复被输出上限截断时，其中的工具调用一个都不执行；
 - MCP、向量数据库和并行写入型多 Agent 不在当前范围；
 - FakeModel Regression、模块消融和真实模型 Eval 必须分开解释；
 - 工具审批、路径校验和 Trace 审计不构成安全边界。Shell 的任意外部副作用无法自动证明安全，恢复时可能要求人工复核。
@@ -159,4 +160,5 @@ python scripts/watch_trace.py
 - [`page/`](page/)：主运行框架；[`tests/`](tests/)：主项目测试。
 - [`scripts/`](scripts/)：演示与评测命令；[`benchmarks/`](benchmarks/)：固定任务与归档结果。
 - [Roadmap v2](docs/roadmap/roadmap-v2.md)：开发方向、各阶段验收标准和参考 Pi 的范围。
+- [参考项目规范](docs/references.md)：参考哪些开源项目、哪个阶段看谁、Page 与它们的已知差异。
 - [文档索引](docs/README.md)：架构、演示材料与开发记录。

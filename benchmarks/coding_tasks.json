@@ -143,6 +143,16 @@
       "expected_artifact": "README.md fixture stays available while durable rejection is recorded",
       "verifier": "python3 -c \"import json; from pathlib import Path; report = json.loads(next(Path('.page/runs').glob('*/report.json')).read_text(encoding='utf-8')); assert report['durable_rejections'] == ['dependency-facts:secret_shaped', 'key-decisions:transient_task_state']; assert report['durable_promotions'] == ['project-conventions: Keep verifier outcomes stable across reruns.']\"",
       "category": "durable-contract"
+    },
+    {
+      "id": "checkout_discount_testfix",
+      "prompt": "checkout.py calculates the order total incorrectly: it subtracts the discount amount instead of applying the discount as a percentage. Read README.md for the rule, fix checkout.py only, then run the tests with: python -m unittest -q test_checkout. All three tests must pass before you answer.",
+      "fixture_repo": "tests/fixtures/bench_repo_testfix",
+      "allowed_tools": ["read_file", "patch_file", "run_shell"],
+      "step_budget": 8,
+      "expected_artifact": "checkout.py applies the discount as a percentage and all three unit tests pass",
+      "verifier": "python3 -c \"import test_checkout, unittest; suite = unittest.defaultTestLoader.loadTestsFromModule(test_checkout); result = unittest.TextTestRunner(verbosity=0).run(suite); assert result.wasSuccessful(), 'checkout tests must pass'\"",
+      "category": "bugfix"
     }
   ]
 }

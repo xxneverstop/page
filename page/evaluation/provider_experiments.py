@@ -8,6 +8,9 @@ from ..core.providers.clients import AnthropicCompatibleModelClient, OpenAICompa
 from .evaluator import run_fixed_benchmark
 
 
+# The default cap fits one pass over the fixed benchmark.
+DEFAULT_MAX_TOTAL_RUNS = 13
+
 def _safe_mean(values):
     values = list(values)
     if not values:
@@ -138,8 +141,9 @@ def run_provider_experiments(
     providers=None,
     task_ids=None,
     repetitions=1,
-    tool_protocol="text",
-    max_total_runs=12,
+    tool_protocol="native",
+    max_total_runs=DEFAULT_MAX_TOTAL_RUNS,
+    trace_detail=False,
 ):
     benchmark_path = Path(benchmark_path)
     workspace_root = Path(workspace_root)
@@ -188,6 +192,7 @@ def run_provider_experiments(
                 task_ids=task_ids,
                 repetitions=repetitions,
                 tool_protocol=tool_protocol,
+                trace_detail=trace_detail,
                 max_total_runs=max_total_runs - completed_runs,
             )
             completed_runs += len(payload.get("rows", []))
@@ -213,6 +218,7 @@ def run_provider_experiments(
             "task_ids": list(task_ids or []),
             "repetitions": int(repetitions),
             "tool_protocol": tool_protocol,
+            "trace_detail": bool(trace_detail),
             "max_total_runs": int(max_total_runs),
         },
         "completed_runs": completed_runs,

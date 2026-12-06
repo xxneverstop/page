@@ -45,6 +45,7 @@ REQUIRED_TASK_KEYS = (
 TASK_FIXTURE_ARTIFACTS = {
     "bench_repo_readme": "README.md",
     "bench_repo_patch": "sample.txt",
+    "bench_repo_testfix": "checkout.py",
 }
 
 SCRIPTED_MODEL_OUTPUTS = {
@@ -103,6 +104,11 @@ SCRIPTED_MODEL_OUTPUTS = {
     ],
     "durable_promotion_reject": [
         "<final>Project convention: Keep verifier outcomes stable across reruns.\nDependency: API key is sk-benchmark-secret.\nDecision: Current goal is debug the harness.</final>",
+    ],
+    "checkout_discount_testfix": [
+        '<tool name="patch_file" path="checkout.py"><old_text>    return subtotal - Decimal(str(discount_percent))</old_text><new_text>    discount = subtotal * Decimal(str(discount_percent)) / Decimal(100)\n    return subtotal - discount</new_text></tool>',
+        '<tool>{"name":"run_shell","args":{"command":"python -m unittest -q test_checkout","timeout":60}}</tool>',
+        "<final>Fixed. All three tests pass.</final>",
     ],
 }
 
@@ -189,10 +195,14 @@ def _scripted_outputs_for_task(task):
 def _fixture_snapshot_id(fixture_paths):
     sha = hashlib.sha256()
     for fixture_path in sorted({Path(path).resolve() for path in fixture_paths}, key=lambda path: str(path)):
-        for path in sorted((item for item in fixture_path.rglob("*") if item.is_file()), key=lambda item: str(item.relative_to(fixture_path))):
+        for path in sorted(fixture_path.rglob("*"), key=lambda item: str(item.relative_to(fixture_path))):
+            relative = path.relative_to(fixture_path)
+            # Pytest imports the checkout fixture during collection and may leave bytecode.
+            if "__pycache__" in relative.parts or not path.is_file():
+                continue
             sha.update(str(fixture_path.name).encode("utf-8"))
             sha.update(b"\0")
-            sha.update(str(path.relative_to(fixture_path)).encode("utf-8"))
+            sha.update(str(relative).encode("utf-8"))
             sha.update(b"\0")
             sha.update(path.read_bytes())
             sha.update(b"\0")
@@ -426,9 +436,10 @@ class BenchmarkEvaluator:
         model_client_factory=None,
         task_ids=None,
         repetitions=1,
-        tool_protocol="text",
+        tool_protocol="native",
         max_total_runs=None,
         step_budget_override=None,
+        trace_detail=False,
     ):
         self.benchmark_path = Path(benchmark_path)
         self.artifact_path = Path(artifact_path)
@@ -445,6 +456,8 @@ class BenchmarkEvaluator:
         self.task_ids = {str(item) for item in (task_ids or [])}
         self.repetitions = int(repetitions)
         self.tool_protocol = str(tool_protocol)
+        # Full trace payloads carry task context, so detail is opt-in.
+        self.trace_detail = bool(trace_detail)
         self.max_total_runs = None if max_total_runs is None else int(max_total_runs)
         self.step_budget_override = None if step_budget_override is None else int(step_budget_override)
         if self.repetitions < 1:
@@ -499,6 +512,7 @@ class BenchmarkEvaluator:
                 "model_version": self.model_version,
                 "tool_protocol": self.tool_protocol,
                 "repetitions": self.repetitions,
+                "trace_detail": self.trace_detail,
                 "max_total_runs": self.max_total_runs,
                 "decoding": {
                     "temperature": self.temperature,
@@ -526,7 +540,7 @@ class BenchmarkEvaluator:
         if fixture_copy_root.exists():
             shutil.rmtree(fixture_copy_root)
         fixture_copy_root.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(fixture_source, fixture_copy_root)
+        shutil.copytree(fixture_source, fixture_copy_root, ignore=shutil.ignore_patterns("__pycache__"))
 
         workspace = WorkspaceContext.build(
             fixture_copy_root,
@@ -548,6 +562,7 @@ class BenchmarkEvaluator:
             max_new_tokens=self.max_new_tokens,
             allowed_tools=task["allowed_tools"],
             tool_protocol=self.tool_protocol,
+            trace_detail=self.trace_detail,
         )
         _apply_task_setup(agent, task, fixture_copy_root)
 
@@ -699,9 +714,10 @@ def run_fixed_benchmark(
     model_client_factory=None,
     task_ids=None,
     repetitions=1,
-    tool_protocol="text",
+    tool_protocol="native",
     max_total_runs=None,
     step_budget_override=None,
+    trace_detail=False,
 ):
     evaluator = BenchmarkEvaluator(
         benchmark_path=benchmark_path,
@@ -717,6 +733,7 @@ def run_fixed_benchmark(
         task_ids=task_ids,
         repetitions=repetitions,
         tool_protocol=tool_protocol,
+        trace_detail=trace_detail,
         max_total_runs=max_total_runs,
         step_budget_override=step_budget_override,
     )

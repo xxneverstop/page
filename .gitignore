@@ -41,7 +41,7 @@ release/
 .idea/
 
 
-/tests/
+
 
 # OS files
 .DS_Store

@@ -1,32 +1,39 @@
 ---
 plan_id: "2026-12-05-01-s1-real-model-closeout"
-title: "S1 收尾：评测侧协议对齐、真实模型改码闭环、提交 S1 第一批"
-status: draft
+title: "S1 收尾：评测侧协议对齐、真实模型改码闭环、证据入库"
+status: partial
 created_at: "2026-12-05"
 updated_at: "2026-12-05"
 build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 ---
 
-# S1 收尾：评测侧协议对齐、真实模型改码闭环、提交 S1 第一批 — 实施计划（Plan）
+# S1 收尾：评测侧协议对齐、真实模型改码闭环、证据入库 — 实施计划（Plan）
 
-> 状态：待人工审查。**生成本文档不会自动修改代码。**
+> **状态** 部分完成。第 0 到 4 步已通过离线验证。第 5 步等待联网计费确认。 [实施记录](../build-logs/2026-12-05-01-s1-real-model-closeout.md)
 >
-> 来源：Roadmap v2 的 S1 验收，要求「从测试失败进入第二次修复并通过独立验收」。
-> 另见 [S1 第一批 Plan](2026-12-04-01-s1-run-chain-fixes.md) 的 Build Log 第 5 节，那里记着还没验证的事项。
+> 来源：Roadmap v2 的 S1 验收。它要求「从测试失败进入第二次修复并通过独立验收」。
+> 另见 [S1 第一批 Plan](2026-12-04-01-s1-run-chain-fixes.md) 的 Build Log 第 5 节。
+> 那里记着还没验证的事项。
 >
 > 这份 Plan 写给**没有任何上下文的新会话**（比如 Codex）。执行前先读第 0 节和附录 A。
 
 ## 0. 执行者须知（新会话先读这一节）
 
-你将接手一个叫 Page 的项目：用 Python 写的本地 Coding Agent。仓库在 `D:\workspace\page`，分支 `master`。
+你将接手一个叫 Page 的项目：用 Python 写的本地 Coding Agent。
+
+仓库在 `D:\workspace\page`，分支 `master`。
 
 **你已经拿到的决定（不要再问）：**
 
 - `.gitignore` 里「文档默认忽略」那段规则是有意删除的，不要恢复。
+- `.gitignore` 里的 `/tests/` 也是有意加的，不要删。它让 `tests/` 目录忽略新文件。
+- 所以第 7 步加新文件要用 `git add -f`，不加会报错。
 - 真实模型用 DeepSeek 后端，不要换成别的。
 - 提交时逐个指定文件，不用 `git add -A`。
 
-**你需要先向用户确认的唯一一件事：** 第 6 步要联网并产生少量费用。走到那一步先停下，等用户说可以再跑。
+**这个仓库在 GitHub 上是公开的。** 所以 `docs/` 下的个人资料不能进提交。附录 D 列了完整清单，只提交清单里的文件。
+
+**你需要先向用户确认的两件事：** 第 5 步要联网并产生少量费用；第 7 步提交后要不要推送。走到那两步先停下，等用户说可以。
 
 **这个仓库的规矩（来自 `CLAUDE.md`，必须遵守）：**
 
@@ -45,13 +52,13 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 
 **要解决的问题：** S1 第一批改完了循环主干，但只用假模型验证过。真实模型能不能「改 → 测失败 → 再修」跑通，一次都没试过。
 
-**改完会怎样：** 有一道真实模型跑通并留下证据的改码题，评测脚本默认用新协议，S1 的改动进入提交。
+**改完会怎样：** 有一道真实模型跑通并留下证据的改码题，评测脚本默认用新协议，证据进入仓库。
 
-**打算怎么做：** 先把已有的 S1 改动提交，再对齐协议默认值、新增一道带测试的题并用真实模型跑它，最后提交收尾。
+**打算怎么做：** 对齐协议默认值，新增一道带测试的题并用真实模型跑它，归档证据后提交。
 
 ```text
-改动前：评测脚本默认用旧文本协议 → 真实改码链路没有题目、没有证据 → 改动全在工作区
-改动后：评测脚本默认用原生协议 → 一道带测试的题，真实模型跑通并留痕 → S1 提交入库
+改动前：评测脚本默认用旧文本协议 → 真实改码链路没有题目、没有证据
+改动后：评测脚本默认用原生协议 → 一道带测试的题，真实模型跑通并留痕 → 证据归档入库
 ```
 
 最关键的变化是补上「真实模型 + 测失败再修」这一环。它是 S1 验收里唯一还没碰过的部分。
@@ -60,11 +67,12 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 
 ### 现在是什么情况
 
-下面七条都是读代码、跑命令或跑离线探针确认过的。探针脚本没有留在仓库里。
+下面八条都是读代码、跑命令或跑离线探针确认过的。探针脚本没有留在仓库里。
 
 - **协议默认值不一致。** 命令行默认用原生协议，评测侧四处仍是文本协议。位置见附录 B 的表。
-- **固定基准没有「测失败再修」的题。** 12 道题全由假模型按剧本输出。证据是 `benchmarks/coding_tasks.json` 和 `evaluator.py` 的 `SCRIPTED_MODEL_OUTPUTS`。
-- **S1 第一批的改动全在工作区，一次提交都没建。** 基线提交是 `18152d8`。快集今天实跑 238 通过、2 跳过。
+- **固定基准没有「测失败再修」的题。** 12 道题全由假模型按剧本输出。证据在任务定义文件和评测器的剧本表里。
+- **S1 第一批的改动已入库。** 基线提交是 `d097b5f`。快集在这个基线上实跑 238 通过、2 跳过。
+- **`tests/` 目录对新文件是忽略状态。** `.gitignore` 里有一行 `/tests/`，用户确认是有意的。所以三个 S1 第一批的新测试没进仓库，只在你的本机。清单见第 4 节。
 - **假模型的文本剧本在原生协议下能正常工作。** 离线探针用四道代表题各跑两种协议，结果完全一致。所以对齐默认值不会弄红固定基准。
 - **评测脚本的模型输出上限是 64 Token，真实模型不够用。** 旧的一次真实运行里，模型只发两个读文件的调用就用了 120 Token。被截断的调用按规则一个都不执行。
 - **评测脚本没有「详细采集」开关。** 命令行参数里没有它，`run_provider_experiments` 也不往下传。
@@ -75,7 +83,7 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 - 评测脚本不传协议参数时，默认用原生协议，和命令行一致。
 - 固定基准多一道题：程序有 bug、带测试，修完测试才通过。
 - 这道题在真实模型、原生协议下跑通一次，结果能被独立脚本验收。
-- S1 第一批和这次的收尾一起提交，提交里不含个人资料和实施记录。
+- 本次收尾的改动提交入库。
 
 ### 这次不做什么
 
@@ -100,34 +108,29 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 第 0 步  记录基线，跑一遍全量测试
    │
    ▼
-第 1 步  ★ 先提交 S1 第一批（此刻工作区里只有它的改动，不用拆文件）
+第 1 步  对齐评测侧四处默认值：文本协议 → 原生协议
    │
    ▼
-第 2 步  评测侧四处默认值：文本协议 → 原生协议
+第 2 步  新增题目：种子目录（带 bug 和测试）+ 任务定义 + 假模型剧本
    │
    ▼
-第 3 步  新增题目：种子目录（带 bug 和测试）+ 任务定义 + 假模型剧本
+第 3 步  评测脚本加两个开关：详细采集、更大的输出上限
    │
    ▼
-第 4 步  评测脚本加两个开关：详细采集、更大的输出上限
+第 4 步  用假模型把新题在评测脚本里跑通（离线）
    │
    ▼
-第 5 步  用假模型把新题在评测脚本里跑通（离线）
+第 5 步  ★ 先问用户 ★ 用 DeepSeek 跑这道题（联网，产生费用）
    │
-   ▼
-第 6 步  ★ 先问用户 ★ 用 DeepSeek 跑这道题（联网，产生费用）
-   │
-   ├── 验收通过 ──▶ 第 7 步 归档证据
+   ├── 验收通过 ──▶ 第 6 步 归档证据
    │
    └── 验收失败 ──▶ 按细节四的规则处理
    │
    ▼
-第 8 步  提交本次收尾
+第 7 步  提交本次收尾（一次提交，15 个文件）
 ```
 
-看这张图要注意：只有第 6 步不确定，其余都是确定性的改动。
-
-**为什么第一批的提交放在最前面。** 有三个文件两批改动都会碰到。先提交第一批，这三个文件里此刻只有第一批的内容，直接提交即可。等做完后面的步骤再拆，就得在一个文件里只挑一半改动提交，容易出错。
+看这张图要注意：只有第 5 步不确定，其余都是确定性的改动。
 
 新题的样子：一个小程序把「打九折」算成了「直接减 10 元」。旁边有个测试，修好之前一直失败。
 
@@ -141,16 +144,23 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 
 **做什么：** 把评测侧的协议默认值改成原生协议，和命令行一致。
 
-**怎么做：** 逐个改下面四处，把 `"text"` 改成 `"native"`。
+**怎么做：** 逐个改四处，把 `"text"` 改成 `"native"`。文件和行号见附录 B 的表。
 
-1. `page/evaluation/evaluator.py` 第 429 行，`BenchmarkEvaluator.__init__` 的参数。
-2. 同文件第 702 行，`run_fixed_benchmark` 的参数。
-3. `page/evaluation/provider_experiments.py` 第 141 行。
-4. `scripts/run_provider_experiments.py` 第 24 行，把 `default="text"` 改成 `default="native"`。
+前三处是 Python 参数的默认值，长这样：
 
-固定基准的回归测试不用改，也不用显式传协议。原因写在第 2 节：假模型的文本剧本在原生协议下照样工作。
+```python
+    tool_protocol="native",
+```
 
-**边界：** `metrics.py` 的 `_build_real_agent` 不改。它本来就没传协议，现在拿到的是原生协议。那几个真实实验的提示词写死了文本标签，要和 S5 一起重做，这次不碰。
+第四处在命令行脚本里，是把 `default="text"` 改成 `default="native"`。
+
+固定基准的回归测试不用改，也不用显式传协议。
+
+原因见第 2 节：假模型的文本剧本在原生协议下照样工作。
+
+**边界：** `metrics.py` 的 `_build_real_agent` 不改。它本来就没传协议，现在拿到的是原生协议。
+
+那几个真实实验的提示词写死了文本标签，要和 S5 一起重做，这次不碰。
 
 #### 细节二：新增一道「测失败再修」的题
 
@@ -159,17 +169,17 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 **怎么做：**
 
 1. 新建目录 `tests/fixtures/bench_repo_testfix/`，放三个文件，原文见附录 C。
-2. 在 `benchmarks/coding_tasks.json` 的 `tasks` 列表末尾加一条任务定义，原文见附录 C。
+2. 在 `benchmarks/coding_tasks.json` 的任务列表末尾加一条定义。原文见附录 C。
 3. 在 `evaluator.py` 的 `TASK_FIXTURE_ARTIFACTS` 里加一行。
-4. 在 `evaluator.py` 的 `SCRIPTED_MODEL_OUTPUTS` 里加这道题的剧本，原文见附录 C。
+4. 在同一个文件的 `SCRIPTED_MODEL_OUTPUTS` 里加这道题的剧本。
 
-第 3 步要加的那一行：
+第 3 条要加的那一行：
 
 ```python
     "bench_repo_testfix": "checkout.py",
 ```
 
-第 4 步的剧本要和文本协议下现有的写法一致，所以是一句修文件的调用加一句最终回答。
+剧本要和文本协议下现有的写法一致，所以是一句修文件的调用加一句最终回答。
 
 **边界：** 题目编号用 `checkout_discount_testfix`。后面所有命令都用这个编号。
 
@@ -179,40 +189,77 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 
 详细采集（`trace_detail`）：把发给模型的完整请求、模型回复、工具结果都写进 Trace。关着时只记摘要。
 
-**怎么做：** 沿用协议参数现在怎么往下传，就怎么传新参数。协议参数走的路是：命令行 → `run_provider_experiments` → `run_fixed_benchmark` → `BenchmarkEvaluator` → `run_task` → `Page`。
+**怎么做：** 新参数沿着协议参数现在走的路往下传，一站一站加。
 
-1. `BenchmarkEvaluator.__init__` 加参数 `trace_detail=False`，存成 `self.trace_detail = bool(trace_detail)`。
-2. `run_task` 里构造 `Page(...)` 的参数列表末尾加一行 `trace_detail=self.trace_detail,`。
-3. `run` 方法里组装的 `reproducibility` 字典加一项，原文见下方代码块。
-4. `run_fixed_benchmark` 加参数 `trace_detail=False`，转传给 `BenchmarkEvaluator`。
-5. `run_provider_experiments` 加参数 `trace_detail=False`，转传给 `run_fixed_benchmark`。
-6. `scripts/run_provider_experiments.py` 加开关，原文见下方代码块。
-7. 同一个文件里，把 `--max-new-tokens` 的默认值 `64` 改成 `1024`。
-
-第 3 步要加的那一项，放在 `"repetitions": self.repetitions,` 的下一行：
-
-```python
-                "trace_detail": self.trace_detail,
+```text
+命令行脚本 → run_provider_experiments → run_fixed_benchmark
+          → BenchmarkEvaluator → run_task → Page
 ```
 
-第 6 步要加的那一段，放在 `--tool-protocol` 那个 `add_argument` 之后：
+三处代码要改，下面按文件说。
+
+**文件一：`scripts/run_provider_experiments.py`。**
+
+1. 加开关，放在 `--tool-protocol` 那一行之后：
 
 ```python
     parser.add_argument("--trace-detail", action="store_true", help="Record full prompts, model bodies and tool results in the trace.")
 ```
 
-同时把下面这一行改成调用时多传一个参数：
+2. `main` 里把 `tool_protocol=args.tool_protocol,` 改成两行：
 
 ```python
         tool_protocol=args.tool_protocol,
         trace_detail=args.trace_detail,
 ```
 
-`run_provider_experiments` 返回值的 `configuration` 字典里也要加一项 `"trace_detail": bool(trace_detail),`。
+3. 把 `--max-new-tokens` 的默认值从 `64` 改成 `1024`。
 
-第 7 步数字的依据：旧的真实运行里两个读文件的调用用了 120 Token。改文件的调用参数更长，64 不够。1024 是常见档位，`待确认`，真实运行时看结束原因再调。
+**文件二：`page/evaluation/provider_experiments.py`。**
 
-**边界：** `trace_detail` 默认关闭，所以现有回归测试的行为不变。产物里要记下它，是为了让一份证据能自己说清楚是怎么跑出来的。
+1. 函数 `run_provider_experiments` 的参数列表加 `trace_detail=False`。
+2. 调用下一站时多传一个参数，加在协议参数的下一行：
+
+```python
+                trace_detail=trace_detail,
+```
+3. 返回值里 `configuration` 字典加一项：
+
+```python
+            "trace_detail": bool(trace_detail),
+```
+
+**文件三：`page/evaluation/evaluator.py`。**
+
+1. 构造函数的参数加 `trace_detail=False`，并把它存成属性：
+
+```python
+        self.trace_detail = bool(trace_detail)
+```
+2. `run_task` 里构造 `Page(...)` 时多传一个参数，加在协议参数的下一行：
+
+```python
+            trace_detail=self.trace_detail,
+```
+3. `run` 方法的 `reproducibility` 字典加一项，放在 `"repetitions"` 的下一行：
+
+```python
+                "trace_detail": self.trace_detail,
+```
+
+4. `run_fixed_benchmark` 的参数加 `trace_detail=False`，构造评测器时传下去：
+
+```python
+        trace_detail=trace_detail,
+```
+
+输出上限为什么是 1024：旧的真实运行里，模型只发两个读文件的调用就用了 120 Token。
+
+改文件的调用参数更长，64 不够。1024 是常见档位，`待确认`，真实运行时看结束原因再调。
+
+**边界：** `trace_detail` 默认关闭，所以现有回归测试的行为不变。
+
+产物里要记下它，是为了让一份证据能自己说清楚是怎么跑出来的。
 
 #### 细节四：真实运行没通过怎么办
 
@@ -250,7 +297,7 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 
 | 操作 | 文件 | 改什么 |
 | --- | --- | --- |
-| 修改 | `page/evaluation/evaluator.py` | 两处默认值；三个 `trace_detail` 参数；剧本和产物映射各加一项 |
+| 修改 | `page/evaluation/evaluator.py` | 两处默认值；详细采集参数；剧本和产物映射各加一项 |
 | 修改 | `page/evaluation/provider_experiments.py` | 一处默认值；一个 `trace_detail` 参数并往下传 |
 | 修改 | `scripts/run_provider_experiments.py` | 默认协议；`--trace-detail`；输出上限默认值 |
 | 修改 | `benchmarks/coding_tasks.json` | `tasks` 末尾加一条任务定义 |
@@ -259,15 +306,35 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 | 新增 | `tests/fixtures/bench_repo_testfix/README.md` | 需求说明 |
 | 修改 | `tests/regression/test_evaluator.py` | 任务数 12 改 13；类别计数加一项 |
 | 新增 | `tests/regression/test_testfix_task.py` | 新题的验收脚本自检 |
-| 新增 | `benchmarks/results/s1-real-model-2026-12-05/` | 真实运行工件和来源说明（第 7 步才建） |
+| 新增 | `benchmarks/results/s1-real-model-2026-12-05/` | 真实运行工件和来源说明（第 6 步才建） |
 
-表格下面补充三件表格放不下的事。
+表格下面补充四件表格放不下的事。
 
 **为什么多一个回归测试文件。** 新题的验收脚本要先在「没修」和「修好」两种状态下各验一次。这样能证明验收脚本本身是对的，不是永远通过。原文见附录 C。
 
 **为什么不改 `test_native_tool_calling.py`。** 它有一条测试显式传了 `tool_protocol="text"` 并断言产物里记的是 `text`。显式传参不受默认值影响，不用改。
 
-**`tests/conftest.py` 里有慢测试名单。** 如果新测试跑得慢（超过几秒），把它的函数名加进 `SLOW_TEST_NAMES`。它是离线的，预期很快，默认不加。
+**`tests/conftest.py` 里有慢测试名单。****`tests/conftest.py` 里有慢测试名单。** 如果新测试跑得慢（超过几秒），要把它的函数名加进去。
+
+名单是 `SLOW_TEST_NAMES`。新题的测试是离线的，预期很快，默认不加。
+
+**`tests/` 目录对新文件是忽略状态。** `.gitignore` 里有一行 `/tests/`，用户确认是有意的。
+
+所以第 7 步要用 `git add -f` 才能加进新文件。已跟踪的文件不受影响。
+
+**有三个旧测试文件因此没进仓库。** 它们是 S1 第一批新增的，现在只在你的本机：
+
+```text
+tests/integration/test_model_request_failures.py    请求失败时循环怎么停
+tests/integration/test_multi_tool_calls.py          多调用、截断、不合格调用
+tests/integration/test_repeated_read_cache.py       重复读取的缓存复用
+```
+
+Build Log 把它们记成了「新增」，但提交 `d097b5f` 里没有它们。
+
+这次不补，也不要自作主张加进去。第 0 步会确认它们在本机存在。
+
+因为全量测试的通过数包含它们，少了它们基线数字就对不上。
 
 ## 5. 按什么顺序做
 
@@ -276,51 +343,42 @@ build_log: "docs/build-logs/2026-12-05-01-s1-real-model-closeout.md"
 ### 第 0 步：开始前
 
 - 读 `CLAUDE.md` 和这份 Plan 的第 0 节。
-- 确认当前目录是仓库根，分支是 `master`，`HEAD` 是 `18152d8`。
-- 跑一遍全量测试，记下通过数。这是你自己的基线数字。
-- 把 `git status --short` 的输出原样存到一个仓库外的临时文件里，后面核对用。
+- 确认当前目录是仓库根，分支是 `master`，`HEAD` 是 `d097b5f`。
+- 确认第 4 节列的三个旧测试文件在本机存在。它们不在仓库里，但全量测试会跑到它们。
+- 运行 `git status`，把里面未跟踪的文件记下来。写 Plan 时有一个：`docs/narrative/2026-12-05-03-...`。它们不是这次产生的，后面不要动。
 - **清空暂存区。** 运行 `git reset`（不带任何参数）。
+- **存两个核对脚本。** 把附录 E 和附录 F 的原文分别存成文件，后面每一步都要用。
+- 跑一遍全量测试，记下通过数。这是你自己的基线数字。
 
-**`git reset` 做什么、为什么安全。** 它只取消暂存，不动工作区里的任何文件。写这份 Plan 时暂存区里已经有 56 个文件，其中有 13 份 `docs/my-docs/` 的个人资料。不清空就提交，它们会进仓库历史。
-
-**做完的标志：** `git diff --cached --stat` 没有任何输出。全量测试 0 失败，通过数不少于 266。
-
-如果 `HEAD` 不是 `18152d8`，先停下。可能有人已经执行过一部分，问用户再继续。
-
-### 第 1 步：先提交 S1 第一批
-
-这一步不改任何代码，只把工作区里已有的改动提交掉。清单见附录 D 的「提交一」，共 25 个文件。
-
-- 确认暂存区是空的（第 0 步已清空）。
-- 用 `git add` 逐个添加清单里的 25 个路径。
-- **提交前先数一遍。** 运行下面这条命令，输出必须是 `25`。
-
-```shell
-git diff --cached --name-only | find /c /v ""
-```
-
-- 再运行一次 `git diff --cached --name-only | findstr /b "docs/"`。它必须没有任何输出。
-- 用下面的说明提交。
-- 立刻用 `git show --stat HEAD` 核对：正好 25 个文件，没有 `docs/` 下的任何文件。
+两个脚本存到这里，文件名一字不差：
 
 ```text
-fix(agent-loop): 原生协议支持一轮多个工具调用，环境不一致时停下
+artifacts/repro/s1_testfix_offline.py    附录 E
+artifacts/repro/s1_checks.py             附录 F
 ```
 
-**做完的标志：** `git show --stat HEAD` 显示 25 个文件。`git status --short` 里剩下的只有附录 D 列出的那些。
+存完立刻跑一次 `s1_checks.py`，不带参数。它应该打印用法说明并退出。
 
-**为什么现在提交。** 附录 D 说明了原因：有三个文件两批改动都会碰到，现在提交就不用拆。
+**`git reset` 做什么、为什么安全。** 它只取消暂存，不动工作区里的任何文件。
 
-**这两条命令是 PowerShell 和 cmd 的写法。** 如果用的是 Git Bash，把 `find /c /v ""` 换成 `wc -l`，`findstr` 换成 `grep`。
+写这份 Plan 的过程中，这个仓库的暂存区和 `HEAD` 被外部改动过。所以不要相信任何人说的「暂存区现在是空的」。自己先清一次。
 
-### 第 2 步：对齐协议默认值
+**做完的标志：** 三件事都满足。
+
+- `git diff --cached --stat` 没有任何输出。
+- `s1_checks.py` 不带参数时能打印用法。
+- 全量测试 0 失败，通过数不少于 266。
+
+如果 `HEAD` 不是 `d097b5f`，先停下。可能有人已经执行过一部分，问用户再继续。
+
+### 第 1 步：对齐协议默认值
 
 - 按细节一改四处默认值。
 - 不改任何测试。
 
 **做完的标志：** 快集和全量测试通过，通过数不少于第 0 步的数字。
 
-### 第 3 步：新增题目
+### 第 2 步：新增题目
 
 - 按附录 C 的原文建三个种子文件。
 - 按附录 C 的原文加任务定义、产物映射和剧本。
@@ -329,69 +387,106 @@ fix(agent-loop): 原生协议支持一轮多个工具调用，环境不一致时
 
 **做完的标志：** 新回归测试 3 个通过。固定基准 13 道题全过。全量测试 0 失败。
 
-### 第 4 步：评测脚本加两个开关
+### 第 3 步：评测脚本加两个开关
 
 - 按细节三加 `trace_detail` 参数和 `--trace-detail` 开关。
 - 把 `--max-new-tokens` 的默认值改成 1024。
 
-**做完的标志：** 跑第 6 节的第三条命令，输出 `defaults ok: native 1024 False`，退出码为 0。全量测试 0 失败。
+**做完的标志：** 默认值核对命令退出码为 0，输出是：
 
-### 第 5 步：用假模型离线跑通新题
+```text
+defaults ok: native 1024 False
+```
+
+全量测试 0 失败。
+
+### 第 4 步：用假模型离线跑通新题
 
 这一步不联网，验证的是评测这条链路本身是通的。
 
-- 把附录 E 的脚本存到 `artifacts/repro/s1_testfix_offline.py`。`artifacts/` 被 Git 忽略。
-- 用第 6 节列出的命令运行它。
+- 运行 `s1_testfix_offline.py`。命令见第 6 节。
 
 **做完的标志：** 最后一行是 `offline check passed`，退出码为 0。工具顺序是 `['patch_file', 'run_shell']`。
 
-### 第 6 步：真实模型运行（先问用户）
+### 第 5 步：真实模型运行（先问用户）
 
 **先停下，向用户确认可以联网和产生费用，得到同意后再做下面的操作。**
 
-- 运行第 6 节的第四条命令。
-- 命令跑完后，先看产物 JSON 里的四个字段，见第 6 节的核对清单。
-- 打开运行目录里的 `trace.jsonl`，按核对清单逐条看。
+- 运行第 6 节的真实模型命令。
+- 命令跑完后，先看产物 JSON 里的五个字段，见第 6 节的核对流程。
+- 运行 `s1_checks.py trace`，再按核对流程逐条看。
 
 如果验收没过，按细节四的规则处理。不要为了通过而改题目或改验收脚本。
 
-**做完的标志：** `passed` 为真，且核对清单里必查的项都满足。
+**做完的标志：** `passed` 为真，`s1_checks.py trace` 退出码为 0。
 
-### 第 7 步：归档证据
+### 第 6 步：归档证据
 
-- 新建 `benchmarks/results/s1-real-model-2026-12-05/`。
-- 把运行目录的三个文件复制过去：`trace.jsonl`、`task_state.json`、`report.json`。
-- 把评测产物 JSON 也复制过去，命名 `deepseek-benchmark.json`。
-- 把模型改后的 `checkout.py` 复制过去，命名 `checkout.after.py`。
-- 写一份 `README.md`，格式照 `benchmarks/results/s0a-baseline-2026-11-24/README.md`。
+新建目录 `benchmarks/results/s1-real-model-2026-12-05/`，往里面放六个文件：
 
-运行目录的位置：评测器把题目复制到 `artifacts/provider-workspaces/deepseek/` 下，运行记录在那里面的 `.page/runs/<run_id>/`。
+1. 从运行目录复制三个：`trace.jsonl`、`task_state.json`、`report.json`。
+2. 把评测产物 JSON 复制过去，改名为 `deepseek-benchmark.json`。
+3. 把模型改后的 `checkout.py` 复制过去，改名为 `checkout.after.py`。
+4. 运行 `s1_checks.py secrets`。通过后再写 `README.md`。
 
-README 至少写清五件事：用的哪个模型和协议、源码提交号、验收通没通过、模型用了几步、有没有出现「先失败再修」。
+README 的格式照抄下面这个文件：
+
+```text
+benchmarks/results/s0a-baseline-2026-11-24/README.md
+```
+
+**运行目录在哪。** 评测器把题目复制到 `artifacts/` 下面，运行记录在题目副本里。
+
+完整路径见第 6 节的路径块。产物 JSON 是 `artifacts/s1-real-model/deepseek.json`。
+
+**README 至少写清五件事：** 用的哪个模型和协议、源码提交号、验收通没通过。
+
+另外两件：模型用了几步，有没有出现「先失败再修」。
 
 **做完的标志：** 目录里有六个文件（五个工件加 README）。
 
-**归档前必须做一件事：** 在这些文件里搜密钥特征，确认没有泄露。命令见第 6 节。搜到了就停下报告，不要归档。
+`s1_checks.py secrets` 输出 `no secret patterns found`。
 
-### 第 8 步：提交本次收尾
+**搜到密钥就停下报告，不要归档。**
 
-清单见附录 D 的「提交二」。
+### 第 7 步：提交本次收尾
 
-- 用 `git add` 逐个添加清单里的路径。
+清单见附录 D，共 15 个文件。
+
+- 运行 `git reset` 确认暂存区是空的。
+- 用 `git add -f` 按下面三条命令添加清单里的 15 个路径。
+- 提交前运行 `s1_checks.py commit`。暂存的文件必须和清单完全一样，多了少了都报错。
 - 用下面的说明提交。
-- 立刻用 `git show --stat HEAD` 核对。
+- 立刻用 `git show --stat HEAD` 核对：正好 15 个文件。
 
 ```text
 feat(evaluation): 评测侧默认原生协议，新增测失败再修任务和真实模型证据
 ```
 
-三条规则：
+**为什么用 `git add -f`。** `.gitignore` 里有 `/tests/`，整个测试目录对新文件是忽略状态。不加 `-f`，`git add` 会报错并且什么都不暂存。`-f` 对已经跟踪的文件没有副作用，所以统一加。
 
-1. 只用 `git add <具体路径>`，不用 `git add -A`、`git add .`、`git add docs/`。
-2. 发现混入不该提交的文件，用 `git reset --soft HEAD~1` 撤回后重新提交。
-3. 不推送。推送由用户自己决定。
+**`git add` 怎么写。** 15 个路径一行放不下，分三批加。三批加完再跑核对命令：
 
-**做完的标志：** `git log --oneline -3` 里有第 1 步和第 8 步的两个新提交。`git show --stat HEAD` 里没有 `docs/my-docs/` 和 `docs/build-logs/`。
+```shell
+git add -f page/evaluation/evaluator.py page/evaluation/provider_experiments.py scripts/run_provider_experiments.py benchmarks/coding_tasks.json
+git add -f tests/fixtures/bench_repo_testfix/checkout.py tests/fixtures/bench_repo_testfix/test_checkout.py tests/fixtures/bench_repo_testfix/README.md tests/regression/test_evaluator.py tests/regression/test_testfix_task.py
+git add -f benchmarks/results/s1-real-model-2026-12-05
+```
+
+四条规则：
+
+1. 只加清单里的路径，不用 `git add -A`、`git add .`、`git add docs/`。
+2. 提交前必须跑核对命令，不过就停下。
+3. 发现混入不该提交的文件，用 `git reset --soft HEAD~1` 撤回后重新提交。
+4. **先问用户再推送。** 推送会把内容发到公开仓库，由用户决定。
+
+**做完的标志：** `git show --stat HEAD` 显示 15 个文件，全在清单里。`git status` 里剩下的都是清单外的文件。
+
+清单外会有两类，都算正常，不要动它们：本 Plan（已修改），以及 `docs/` 下本来就有的未跟踪文件。
+
+**那三个没进仓库的旧测试，这次也不加。** 它们是 S1 第一批的新增文件，因为 `/tests/` 留在了本机。用户已确认规则是有意的，所以不处理。清单见第 4 节。
+
+同理，`docs/` 下可能有你开始前就存在的未跟踪文件。它们不是这次产生的，不要删，也不要提交。
 
 ## 6. 怎么测试、怎样算做完
 
@@ -399,33 +494,53 @@ feat(evaluation): 评测侧默认原生协议，新增测失败再修任务和�
 
 在仓库根目录 `D:\workspace\page` 运行。`uv` 是本项目的包管理器，命令前面统一带 `uv run --locked`。
 
+**这些命令在 PowerShell、cmd、Git Bash 里结果一样。** 核对逻辑都放在两个脚本文件里（附录 E 和附录 F），命令行上只有一行调用。
+
+**开始前先把两个脚本存好。** 第 0 步做完后立刻存，后面每一步都要用：
+
+- 附录 E 的原文存到 `artifacts/repro/s1_testfix_offline.py`。
+- 附录 F 的原文存到 `artifacts/repro/s1_checks.py`。
+
+`artifacts/` 被 Git 忽略，这两个脚本不会进任何提交。
+
 ```shell
 # 快集（约 35 秒）。每一步做完都跑。
 uv run --locked --offline python -m pytest -q -m 'not slow' --basetemp 'D:/tmp/page-check/p'
 
-# 全量（约 3 分钟，含 28 个慢测试）。第 0、2、3、4 步做完后跑。
+# 全量（约 3 分钟，含 28 个慢测试）。第 0 步跑一次记基线，第 2、3 步做完后各跑一次。
 uv run --locked --offline python -m pytest -q --basetemp 'D:/tmp/page-check/p'
 
-# 核对评测脚本的三个默认值。第 4 步做完后跑。
-uv run --locked --offline python -c "import sys; sys.path.insert(0, 'scripts'); import run_provider_experiments as m; d = vars(m.build_arg_parser().parse_args(['--output-json', 'x'])); assert d['tool_protocol'] == 'native', d['tool_protocol']; assert d['max_new_tokens'] == 1024, d['max_new_tokens']; assert d['trace_detail'] is False, d['trace_detail']; print('defaults ok:', d['tool_protocol'], d['max_new_tokens'], d['trace_detail'])"
+# 核对评测脚本的三个默认值。第 3 步做完后跑。
+uv run --locked --offline python artifacts/repro/s1_checks.py defaults
 
-# 用假模型离线走通新题。第 5 步用。
+# 用假模型离线走通新题。第 4 步用。
 uv run --locked --offline python artifacts/repro/s1_testfix_offline.py
 
-# 真实模型运行（联网、产生费用）。第 6 步用，跑之前先问用户。
+# 真实模型运行（联网、产生费用）。第 5 步用，跑之前先问用户。
 uv run --locked python scripts/run_provider_experiments.py --providers deepseek --task-ids checkout_discount_testfix --max-new-tokens 1024 --trace-detail --max-total-runs 1 --output-json artifacts/s1-real-model/deepseek.json
+
+# 核对真实运行的 Trace。第 5 步用。
+uv run --locked --offline python artifacts/repro/s1_checks.py trace
+
+# 归档前搜密钥。第 6 步用。
+uv run --locked --offline python artifacts/repro/s1_checks.py secrets
+
+# 提交前核对暂存区。第 7 步用。
+uv run --locked --offline python artifacts/repro/s1_checks.py commit
 ```
 
-**为什么不用 `--help` 核对默认值。** 这个脚本的帮助不打印默认值，看了也判断不了。第三条命令直接读解析器里的默认值，不对就报错。
+**为什么不用 `--help` 核对默认值。** 评测脚本的帮助不打印默认值，看了也判断不了。`defaults` 子命令直接读解析器里的默认值，不对就报错。
 
-第三条命令在 `--trace-detail` 开关加好之前会报错，这是正常的。它只在第 4 步之后用。第五条命令在附录 E 的脚本存好之前会报错，同理。
+**为什么核对逻辑写成文件，不写成一行命令。** 一行长命令里的引号和百分号，在三种 shell 里被解释得不一样。写 Plan 时实测过：同一条命令在 PowerShell 里能跑，在 cmd 里报语法错误。
+
+真实运行那条命令在第 3 步做完之前会报错，这是正常的。它用的 `--trace-detail` 是第 3 步才加的开关，所以只能在第 3 步之后跑。
 
 真实运行那条命令的每个参数都有用，不要删：
 
 - `--providers deepseek`：用户指定的后端。
 - `--task-ids checkout_discount_testfix`：只跑这一道题。
 - `--max-new-tokens 1024`：覆盖默认值，防止调用被截断。显式写出来是为了让命令自己可读。
-- `--trace-detail`：记录发给模型的完整请求。第 4 步新加的开关。
+- `--trace-detail`：记录发给模型的完整请求。第 3 步新加的开关。
 - `--max-total-runs 1`：硬上限，最多跑一次，防止意外多花钱。
 - `--output-json ...`：结果写到被 Git 忽略的目录。
 
@@ -435,18 +550,20 @@ uv run --locked python scripts/run_provider_experiments.py --providers deepseek 
 | --- | --- | --- |
 | 快集回归 | 快集命令 | 不少于第 0 步的通过数，0 失败 |
 | 全量回归 | 全量命令 | 不少于第 0 步的通过数，0 失败 |
-| 评测脚本三个默认值 | 第三条命令 | 输出 `defaults ok: native 1024 False` |
+| 评测脚本三个默认值 | `s1_checks.py defaults` | 输出 `defaults ok: native 1024 False` |
 | 固定基准新题 | 全量命令 | 13 道全过，0 失败 |
 | 验收脚本自检 | 全量命令 | 3 个新测试通过 |
-| 离线走通评测链路 | 第四条命令 | 最后一行 `offline check passed` |
-| 真实模型验收 | 第五条命令的产物 JSON | `passed` 为 `true` |
-| 真实改码链路 | 下面的 Trace 核对命令 | 三条必查都满足 |
-| 归档没有密钥 | 下面的搜密钥命令 | 退出码 0，没有命中 |
-| 提交干净 | `git show --stat` | 不含个人资料和实施记录 |
+| 离线走通评测链路 | `s1_testfix_offline.py` | 最后一行 `offline check passed` |
+| 真实模型验收 | 真实模型命令的产物 JSON | `passed` 为 `true` |
+| 真实改码链路 | `s1_checks.py trace` | 退出码 0，三条必查都满足 |
+| 归档没有密钥 | `s1_checks.py secrets` | 输出 `no secret patterns found` |
+| 提交干净 | `s1_checks.py commit`，再 `git show --stat` | 恰好 15 个文件 |
 
 表格下面是真实运行的核对流程。命令跑完后按顺序做，必查项不满足就算没通过。
 
-**第一步：看产物 JSON 的五个字段。** 文件是 `artifacts/s1-real-model/deepseek.json`，看 `providers` 数组里第一项。
+**第一步：看产物 JSON 的五个字段。**
+
+文件是 `artifacts/s1-real-model/deepseek.json`。看 `providers` 数组里的第一项。
 
 - `status`：必须是 `completed`。如果是 `error`，看 `reason` 字段。
 - `pass_rate`：必须是 1.0。
@@ -460,10 +577,10 @@ uv run --locked python scripts/run_provider_experiments.py --providers deepseek 
 artifacts/provider-workspaces/deepseek/checkout_discount_testfix/bench_repo_testfix/.page/runs/<run_id>/
 ```
 
-用下面这条命令核对。它把三件必查的事变成断言，不对就报错并说明原因。
+用 `s1_checks.py trace` 核对。它把三件必查的事变成断言，通过时最后一行是 `trace check passed`，不对就报错并说明原因。
 
 ```shell
-uv run --locked --offline python -c "import json, pathlib; runs = pathlib.Path('artifacts/provider-workspaces/deepseek/checkout_discount_testfix/bench_repo_testfix/.page/runs'); run = max(runs.glob('run_*'), key=lambda p: p.stat().st_mtime); events = [json.loads(l) for l in (run / 'trace.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]; ex = [e for e in events if e.get('event') == 'tool_executed']; names = [e.get('name') for e in ex]; print('run:', run.name); print('tools:', names); print('statuses:', [(e.get('name'), e.get('tool_status'), e.get('tool_error_code')) for e in ex]); print('http requests:', sum(1 for e in events if e.get('event') == 'model_http_request')); assert 'read_file' in names and 'patch_file' in names and 'run_shell' in names, 'missing a tool: need read_file, patch_file and run_shell'; assert not any(e.get('tool_error_code') == 'invalid_tool_call' for e in ex), 'a tool call was rejected as invalid (probably truncated): raise --max-new-tokens'; assert any(e.get('event') == 'model_http_request' for e in events), 'no HTTP request recorded: --trace-detail did not take effect'; print('trace check passed')"
+uv run --locked --offline python artifacts/repro/s1_checks.py trace
 ```
 
 三件必查的事：
@@ -474,35 +591,41 @@ uv run --locked --offline python -c "import json, pathlib; runs = pathlib.Path('
 
 **第三步：看有没有「先失败再修」。** 这是选查项，不影响通过与否。
 
-上面命令打印的 `statuses` 里，找 `run_shell` 且状态不是 `ok` 的那一次。它之后如果还有 `patch_file`，就是「测试失败后继续修复」的证据。没有就如实记「模型一次改对」。
+`s1_checks.py trace` 打印的 `statuses` 里，找 `run_shell` 且状态不是 `ok` 的那一次。它之后如果还有 `patch_file`，就是「测试失败后继续修复」的证据。没有就如实记「模型一次改对」。
 
-**第四步：归档前搜密钥。** 在第 7 步复制完文件之后运行。必须打印 `no secret patterns found`。
+**第四步：归档前搜密钥。** 在第 6 步复制完文件之后运行。必须打印 `no secret patterns found`。
 
 ```shell
-uv run --locked --offline python -c "import pathlib, re; root = pathlib.Path('benchmarks/results/s1-real-model-2026-12-05'); pat = re.compile(r'sk-[A-Za-z0-9]{16,}|Bearer [A-Za-z0-9._-]{16,}|x-api-key'); hits = [(str(p), m.group(0)[:12]) for p in root.rglob('*') if p.is_file() for m in [pat.search(p.read_text(encoding='utf-8', errors='replace'))] if m]; print(hits if hits else 'no secret patterns found'); raise SystemExit(1 if hits else 0)"
+uv run --locked --offline python artifacts/repro/s1_checks.py secrets
 ```
 
-另外人工打开 `trace.jsonl`，看 `model_http_request` 事件的 `body` 里有没有密钥。运行时会脱敏，但要人工确认一次。
+搜密钥用的是 `s1_checks.py secrets`，通过时输出 `no secret patterns found`。另外人工打开 `trace.jsonl`，看 `model_http_request` 事件的 `body` 里有没有密钥。运行时会脱敏，但要人工确认一次。
 
-**前提和清理：** `.env` 存在且 DeepSeek 密钥有效，不要打印它的内容。`D:/tmp/page-check/p` 是测试临时目录，可以随时删。`artifacts/` 整个目录被 Git 忽略。
+**前提和清理：**
+
+- `.env` 存在且 DeepSeek 密钥有效。不要打印它的内容。
+- `D:/tmp/page-check/p` 是测试临时目录，可以随时删。
+- `artifacts/` 整个目录被 Git 忽略。
 
 ## 7. 风险和回滚
 
-**最要小心的：** 提交这一步（第 1 步和第 8 步）。`.gitignore` 的规则已经变了，一条 `git add -A` 就会把 13 份个人资料推到仓库历史里。
+**最要小心的：** 第 7 步的提交和推送。
 
-**怎么降低：** 逐个指定文件，提交后立刻用 `git show --stat` 核对。附录 D 给了完整清单，照着抄。
+`.gitignore` 里「文档默认忽略」的规则已经被有意删掉，所以 `docs/` 下的个人资料现在**能**被 Git 跟踪。一条 `git add -A` 就会把它们带进提交。推送之后，内容会出现在公开仓库里。
 
-第二处风险在第 6 步：评测器用自动审批，模型申请的任何命令都会被批准。
+同一个文件里的 `/tests/` 是反方向的问题：它让新测试文件**加不进**提交。不加 `-f`，`git add` 会报错并且什么都不暂存。
 
-**怎么降低：** 评测器把题目复制到独立的工作区副本里跑，碰不到仓库源码。命令上限 120 秒，整次运行上限 1 次。仍然要知道：Page 没有沙箱，审批不是安全边界。
+写这份 Plan 的过程中就发生过一次：工作区的全部 53 个文件被一次提交并推送，其中有 19 个个人资料和过程记录。同一次提交里，三个新测试因为 `/tests/` 没有进仓库。
 
-**要撤回怎么办：** 先看撤回的是第 1 步的提交，还是它之后的改动。
+**怎么降低：** 只加清单里的路径并带 `-f`。提交前跑 `s1_checks.py commit`，它要求暂存内容和清单完全一样。推送之前先问用户。
 
-- **第 2 到 7 步的改动（还没提交）：** `git checkout -- <文件>` 逐个撤回。新建的文件直接删。
-- 这样撤回后，三个两批都碰的文件会退回到「提交一」的状态。这正是想要的：S1 第一批保留，本次收尾去掉。
-- **第 8 步的提交要撤回：** `git revert <提交号>`。
-- **第 1 步的提交要撤回：** 也用 `git revert`。不要用 `git reset --hard`，它会丢掉 S1 第一批的改动。
-- 执行前就有的、不属于这两个提交的改动，撤回时不要动。清单见附录 D。
+**要撤回怎么办：**
+
+- **第 1 到 6 步的改动（还没提交）：** `git checkout -- <文件>` 逐个撤回。新建的文件直接删。
+- **第 7 步的提交要撤回，且还没推送：** `git reset --soft HEAD~1`。改动回到暂存区，什么都不丢。
+- **已经推送的提交要撤回：** 停下，问用户。改写已推送的历史需要强推，那是由用户决定的破坏性操作。
+
+**这个 Plan 不要求推送。** 做完第 7 步的提交就停下，把推送留给用户。
 
 ## 8. 做完之后怎么用
 
@@ -517,18 +640,35 @@ uv run --locked --offline python -c "import pathlib, re; root = pathlib.Path('be
 
 - 附录 C 的三个种子文件。这是题目本身，决定真实运行测的是什么。
 - 细节三把输出上限默认值从 64 改到 1024。这会改变评测脚本的默认行为。
-- 提交的范围。两个提交各含哪些文件，附录 D 列全了。
+- 提交的范围只有一个，共 15 个文件，附录 D 列全了。
 
 **需要你拍板的：**
 
-- 无。`.gitignore`、后端、提交方式都已确认。
-- 第 6 步的联网和费用，执行时当场确认。
+- 执行本身没有未决事项。`.gitignore` 的两条规则、后端、提交方式都已确认。
+- 第 5 步的联网和费用，第 7 步的推送，执行时当场确认。
+- **仓库的已有历史里有一件事要你单独决定，不属于这个 Plan。** 见下。
 
 **审查记录：**
 
 - 2026-12-05：用户确认 `.gitignore` 那段规则是有意删除的。
 - 2026-12-05：用户确认真实模型默认用 DeepSeek。
 - 2026-12-05：用户要求 Plan 写到「新会话的另一个 Agent 工具也能执行」的详细程度。
+- 2026-12-05：用户选了「文档单独一个提交」。之后这个决定被下面这件事取代。
+- 2026-12-05：写 Plan 期间，工作区的 53 个文件被一次提交并推送到公开仓库，提交号 `d097b5f`。其中 19 个是个人资料和过程记录。这不是写 Plan 的会话做的。
+- 2026-12-05：用户确认 `.gitignore` 里的 `/tests/` 是有意加的。同一次提交里三个新测试因此没进仓库，这次不补。
+
+**那 19 个文件现在在公开仓库里。** 分布是：
+
+```text
+docs/my-docs/       9 个
+docs/build-logs/    4 个
+docs/narrative/     4 个
+docs/plans/         2 个
+```
+
+写 Plan 时核对过：提交里没有真实密钥，8 处 `API_KEY=` 都是文档里的占位示例，`.env` 没有被提交。
+
+要不要把它们从历史里移除，由用户决定。移除需要改写已推送的历史并强推，会影响到所有克隆了这个仓库的人。这个 Plan 不做这件事，也不依赖它。
 
 **怎么开始执行：** 你明确说「按这个 Plan 执行」。只改上面的 `status` 不算授权。
 
@@ -539,7 +679,7 @@ uv run --locked --offline python -c "import pathlib, re; root = pathlib.Path('be
 | 顺序 | 文件 | 为什么要读 |
 | --- | --- | --- |
 | 1 | `CLAUDE.md` | 这个仓库的规矩 |
-| 2 | 本 Plan 的第 0 节 | 已定的事项和唯一要确认的事 |
+| 2 | 本 Plan 的第 0 节 | 已定的事项和要先确认的两件事 |
 | 3 | `docs/roadmap/roadmap-v2.md` 的 S1 小节 | 这次工作的验收标准从哪来 |
 | 4 | `page/evaluation/evaluator.py` 的 `run_task` | 评测器怎么装配一次运行 |
 | 5 | `page/core/agent_loop.py` 的 `AgentLoop.run` | 循环怎么计数、怎么停 |
@@ -777,57 +917,7 @@ def test_scripted_run_passes_the_task_and_leaves_tests_green(tmp_path):
 
 ## 附录 D：提交清单
 
-### 不属于这两个提交的文件
-
-执行前工作区里就有这些改动或未跟踪文件。它们不是这次 Plan 的内容，**不要提交，也不要动**。
-
-```text
-.gitignore                      （已改，保持现状，不提交）
-AGENTS.md                       （已改）
-CLAUDE.md                       （已改）
-docs/README.md                  （已改）
-docs/roadmap/roadmap-v2.md      （已改）
-docs/my-docs/                   （未跟踪，个人资料）
-docs/build-logs/                （未跟踪，实施记录）
-docs/narrative/                 （未跟踪，个人故事档案）
-docs/qa/                        （未跟踪，个人问答记录）
-docs/references.md              （未跟踪）
-docs/plans/                     （未跟踪，含本 Plan）
-```
-
-### 提交一：S1 第一批
-
-这是 2026-12-04 那次执行留下的改动。清单来自当时的 Build Log，共 27 个文件。
-
-```text
-README.md
-benchmarks/coding_tasks.json
-page/cli.py
-page/core/agent_loop.py
-page/core/context/prompt_prefix.py
-page/core/durability/action_journal.py
-page/core/providers/clients.py
-page/core/providers/tool_calling.py
-page/core/recovery/checkpoint.py
-page/core/runtime.py
-page/core/task_state.py
-page/core/tools/tool_executor.py
-page/evaluation/evaluator.py
-tests/conftest.py
-tests/fault_injection/test_action_journal.py
-tests/fault_injection/test_checkpoint.py
-tests/integration/test_cli.py
-tests/integration/test_native_tool_calling.py
-tests/integration/test_run_store.py
-tests/integration/test_tool_executor.py
-tests/regression/test_evaluator.py
-tests/unit/test_providers.py
-tests/integration/test_model_request_failures.py
-tests/integration/test_multi_tool_calls.py
-tests/integration/test_repeated_read_cache.py
-```
-
-### 提交二：本次收尾
+本次只做一个提交（第 7 步做），共 15 个文件。前 9 个是代码和测试，后 6 个是真实运行的证据。
 
 ```text
 page/evaluation/evaluator.py
@@ -847,11 +937,32 @@ benchmarks/results/s1-real-model-2026-12-05/report.json
 benchmarks/results/s1-real-model-2026-12-05/checkout.after.py
 ```
 
-注意：`evaluator.py`、`coding_tasks.json`、`test_evaluator.py` 三个文件在两个提交里都会出现。提交一只包含 S1 第一批的改动，提交二包含本次新增的部分。先做提交一，再做提交二，顺序不能反。
+### 不进这个提交的文件
+
+下面这些都不要提交。`s1_checks.py commit` 会拒绝任何不在上面清单里的文件。
+
+```text
+docs/plans/                      计划，含本 Plan
+docs/my-docs/                    个人资料和学习笔记
+docs/build-logs/                 逐批实施记录
+docs/narrative/                  面试故事档案
+docs/qa/                         个人问答记录
+artifacts/                       被 Git 忽略，含两个核对脚本
+```
+
+后四个个人资料目录现在已经在上一个提交 `d097b5f` 里进了仓库。是否把它们从历史里移除，是用户单独要决定的事，不属于这个 Plan。
+
+本 Plan 所在的 `docs/plans/` 同样在那个提交里。所以本 Plan 是「已跟踪、有改动」，会出现在 `git status` 里。不要把它加进这次提交。
+
+### 归档文件还没有的情况
+
+归档目录的六个文件是第 6 步产出的。如果真实运行没通过、没有归档，这一步只提交前 9 个文件。
+
+那时要把附录 F 脚本里的 `COMMIT_FILES` 改成只有前 9 个文件，再跑核对命令。第 7 步的三条 `git add` 里，去掉第三条。
 
 ## 附录 E：离线验证评测链路的脚本
 
-存到 `artifacts/repro/s1_testfix_offline.py`。`artifacts/` 被 Git 忽略，不会进提交。这个脚本只在第 5 步用一次。
+存到 `artifacts/repro/s1_testfix_offline.py`。`artifacts/` 被 Git 忽略，不会进提交。这个脚本只在第 4 步用一次。
 
 ```python
 """离线验证：新任务 checkout_discount_testfix 能走通评测脚本的全流程。
@@ -914,7 +1025,7 @@ with tempfile.TemporaryDirectory(prefix="page-s1-offline-") as temp_dir:
 print("offline check passed")
 ```
 
-**怎么用这个脚本（第 5 步）：**
+**怎么用这个脚本（第 4 步）：**
 
 ```shell
 uv run --locked --offline python artifacts/repro/s1_testfix_offline.py
@@ -922,6 +1033,166 @@ uv run --locked --offline python artifacts/repro/s1_testfix_offline.py
 
 算通过的结果：最后一行是 `offline check passed`，退出码为 0。中间会打印工具顺序 `['patch_file', 'run_shell']` 和两个 `ok`。
 
-**这个脚本依赖第 4 步。** 它会核对产物里的 `trace_detail` 字段，那个字段是第 4 步才加的。所以必须做完第 4 步再跑它。
+**这个脚本依赖第 3 步。** 它会核对产物里的 `trace_detail` 字段，那个字段是第 3 步才加的。所以必须做完第 3 步再跑它。
 
 写 Plan 时这个脚本在仓库外的临时副本里跑通过一次。如果执行时报错，先对照本节原文检查脚本有没有抄错，不要改产品代码。
+
+## 附录 F：核对脚本的原文
+
+存到 `artifacts/repro/s1_checks.py`。第 0 步就要存，后面每一步的核对都用它。
+
+它做四件事，每个子命令通过时退出码为 0，不通过时非零并说明原因：
+
+- `defaults`：核对评测脚本的三个默认值。
+- `commit`：提交前核对暂存区。暂存的文件必须和 Plan 附录 D 的清单**完全一样**，多了少了都报错。
+- `trace`：核对真实运行的 Trace。
+- `secrets`：归档前搜密钥。
+
+写 Plan 时，这个脚本的每条路径都在仓库外的临时副本里跑过，包括该失败的用例。它在 PowerShell、cmd 和直接调用下结果一致。
+
+```python
+"""S1 收尾 Plan 的核对命令。一次写成一个文件，shell 里只留一行调用。
+
+为什么不用 `python -c "..."`：长命令里的引号和百分号在 PowerShell、cmd、Git Bash 里
+被解释得不一样，同一条命令换个 shell 就可能失败。放进文件就没有这个问题。
+
+用法（都在仓库根目录运行）：
+    uv run --locked --offline python artifacts/repro/s1_checks.py defaults
+    uv run --locked --offline python artifacts/repro/s1_checks.py commit
+    uv run --locked --offline python artifacts/repro/s1_checks.py trace
+    uv run --locked --offline python artifacts/repro/s1_checks.py secrets
+
+每个子命令通过时退出码为 0，不通过时退出码非零并说明原因。
+"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ARCHIVE = "benchmarks/results/s1-real-model-2026-12-05"
+RUNS = "artifacts/provider-workspaces/deepseek/checkout_discount_testfix/bench_repo_testfix/.page/runs"
+
+# 唯一一次提交的清单，和 Plan 附录 D 一字不差。
+# 这个仓库在 GitHub 上是公开的，docs/ 下的个人资料和过程记录（my-docs、build-logs、
+# narrative、qa、plans）不在清单里。只要暂存内容和清单严格相等，它们就进不来。
+# 注意：.gitignore 里有 /tests/，tests/ 下的新文件要 git add -f 才加得进来。
+COMMIT_FILES = (
+    "page/evaluation/evaluator.py",
+    "page/evaluation/provider_experiments.py",
+    "scripts/run_provider_experiments.py",
+    "benchmarks/coding_tasks.json",
+    "tests/fixtures/bench_repo_testfix/checkout.py",
+    "tests/fixtures/bench_repo_testfix/test_checkout.py",
+    "tests/fixtures/bench_repo_testfix/README.md",
+    "tests/regression/test_evaluator.py",
+    "tests/regression/test_testfix_task.py",
+    "benchmarks/results/s1-real-model-2026-12-05/README.md",
+    "benchmarks/results/s1-real-model-2026-12-05/deepseek-benchmark.json",
+    "benchmarks/results/s1-real-model-2026-12-05/trace.jsonl",
+    "benchmarks/results/s1-real-model-2026-12-05/task_state.json",
+    "benchmarks/results/s1-real-model-2026-12-05/report.json",
+    "benchmarks/results/s1-real-model-2026-12-05/checkout.after.py",
+)
+
+
+def staged_paths():
+    """返回暂存区里的路径。路径里的非 ASCII 字符按原文解码，不会被转成八进制转义。"""
+    result = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "diff", "--cached", "--name-only"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
+    )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def check_defaults():
+    """核对评测脚本的三个默认值：原生协议、输出上限 1024、详细采集默认关闭。"""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_provider_experiments as module
+
+    args = vars(module.build_arg_parser().parse_args(["--output-json", "x"]))
+    assert args["tool_protocol"] == "native", "tool_protocol default is %r, want 'native'" % args["tool_protocol"]
+    assert args["max_new_tokens"] == 1024, "max_new_tokens default is %r, want 1024" % args["max_new_tokens"]
+    assert args["trace_detail"] is False, "trace_detail default is %r, want False" % args["trace_detail"]
+    print("defaults ok: %s %s %s" % (args["tool_protocol"], args["max_new_tokens"], args["trace_detail"]))
+
+
+def check_commit():
+    """提交前核对暂存区。暂存的文件必须和 Plan 附录 D 的清单完全一样。"""
+    staged = staged_paths()
+    extra = sorted(set(staged) - set(COMMIT_FILES))
+    missing = sorted(set(COMMIT_FILES) - set(staged))
+    assert not extra, "these must NOT be in this commit: %r" % extra
+    assert not missing, "these are in the plan but not staged: %r" % missing
+    print("staged: exactly the %d files listed for this closeout." % len(COMMIT_FILES))
+
+
+def check_trace():
+    """核对真实运行的 Trace：三种工具都出现过，没有调用被截断，详细采集生效。"""
+    runs = ROOT / RUNS
+    candidates = sorted(runs.glob("run_*"), key=lambda path: path.stat().st_mtime)
+    assert candidates, "no run directory under %s. did the real-model run finish?" % RUNS
+    run = candidates[-1]
+    events = [
+        json.loads(line)
+        for line in (run / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    executed = [event for event in events if event.get("event") == "tool_executed"]
+    names = [event.get("name") for event in executed]
+    statuses = [(e.get("name"), e.get("tool_status"), e.get("tool_error_code")) for e in executed]
+    requests = sum(1 for event in events if event.get("event") == "model_http_request")
+
+    print("run:", run.name)
+    print("tools:", names)
+    print("statuses:", statuses)
+    print("http requests:", requests)
+
+    missing = [name for name in ("read_file", "patch_file", "run_shell") if name not in names]
+    assert not missing, "missing tools in the trace: %r. the coding chain did not complete." % missing
+    truncated = [e for e in executed if e.get("tool_error_code") == "invalid_tool_call"]
+    assert not truncated, "a tool call was rejected as invalid (probably truncated). raise --max-new-tokens and rerun."
+    assert requests, "no HTTP request recorded. --trace-detail did not take effect."
+    print("trace check passed")
+
+
+def check_secrets():
+    """归档前搜密钥特征。命中任何一个都停下，不归档。"""
+    pattern = re.compile(r"sk-[A-Za-z0-9]{16,}|Bearer [A-Za-z0-9._-]{16,}|x-api-key")
+    root = ROOT / ARCHIVE
+    assert root.is_dir(), "archive directory does not exist yet: %s" % ARCHIVE
+    hits = [
+        (str(path.relative_to(ROOT)), match.group(0)[:12])
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+        for match in [pattern.search(path.read_text(encoding="utf-8", errors="replace"))]
+        if match
+    ]
+    assert not hits, "secret-shaped text found in the archive: %r" % hits
+    print("no secret patterns found")
+
+
+COMMANDS = {
+    "defaults": check_defaults,
+    "commit": check_commit,
+    "trace": check_trace,
+    "secrets": check_secrets,
+}
+
+
+def main(argv):
+    if argv == ["commit"]:
+        check_commit()
+        return 0
+    if len(argv) == 1 and argv[0] in COMMANDS:
+        COMMANDS[argv[0]]()
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
+```

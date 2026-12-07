@@ -79,7 +79,17 @@ def test_run_memory_ablation_v2_writes_expected_artifact(tmp_path):
     assert artifact["artifact_type"] == "memory-ablation-v2"
     assert artifact["task_count"] == 12
     assert set(artifact["variants"]) == {"memory_on", "memory_off", "memory_irrelevant"}
-    assert "memory_hit_rate" in artifact["variants"]["memory_on"]
+    memory_on = artifact["variants"]["memory_on"]
+    assert memory_on["correct_rate"] == 1.0
+    assert memory_on["repeated_reads"] == 0
+    assert memory_on["memory_hit_rate"] == 1.0
+    assert all(row["attempts"] == 1 for row in artifact["rows"]["memory_on"])
+
+    memory_off = artifact["variants"]["memory_off"]
+    assert memory_off["correct_rate"] == 1.0
+    assert memory_off["repeated_reads"] == artifact["task_count"]
+    assert memory_off["memory_hit_rate"] == 0.0
+    assert all(row["attempts"] == 2 for row in artifact["rows"]["memory_off"])
 
 
 def test_run_recovery_ablation_v2_writes_expected_artifact(tmp_path):

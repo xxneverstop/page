@@ -366,7 +366,7 @@ def build_arg_parser():
         default=[],
         help="Extra environment variable names to treat as secrets for trace/report redaction.",
     )
-    parser.add_argument("--max-steps", type=int, default=6, help="Maximum tool/model iterations per request.")
+    parser.add_argument("--max-steps", type=int, default=6, help="Maximum tool calls admitted to the executor per request.")
     parser.add_argument("--max-new-tokens", type=int, default=512, help="Maximum model output tokens per step.")
     parser.add_argument("--trace-detail", action="store_true", help="Save full prompts, model bodies, and tool stages to the local trace.")
     parser.add_argument(

@@ -263,7 +263,9 @@ def test_configured_secret_env_names_are_redacted_in_trace_and_report(tmp_path):
 
 def test_trace_and_report_redact_secret_env_values(tmp_path):
     secret = "sk-test-secret-123"
-    command = subprocess.list2cmdline([sys.executable, "-c", f"print({secret!r})"])
+    # 按平台的 Shell 引号规则构造命令，确保测试实际执行并检查输出脱敏。
+    argv = [sys.executable, "-c", f"print({secret!r})"]
+    command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
     with patch.dict(os.environ, {"OPENAI_API_KEY": secret}, clear=True):
         agent = build_agent(
             tmp_path,

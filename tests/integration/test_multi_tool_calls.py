@@ -1,7 +1,7 @@
 """原生协议「一轮多个工具调用」的回归测试。
 
-验证的是：模型一轮要调几个工具，Page 就按顺序执行几个，每个调用都有结果。
-覆盖五种情况：顺序、单个不合格、整轮截断、步数预算、结果配对。
+验证的是：Page 按模型给出的顺序检查并处理工具调用，每个调用都有结果。
+覆盖顺序、结构不合格、整轮截断、预算不足、收尾与结果配对。
 
 这些测试都用原生工具协议（tool_protocol="native"）。“调用数 = 结果数”
 那条通过真实的 Anthropic 适配器验证，网络请求由测试拦截。
@@ -15,7 +15,7 @@ from page.core.providers.clients import AnthropicCompatibleModelClient
 from page.core.providers.tool_calling import ModelResponse, ToolCall
 
 
-def build_native_agent(tmp_path, outputs):
+def build_native_agent(tmp_path, outputs, **kwargs):
     (tmp_path / "a.txt").write_text("alpha\n", encoding="utf-8")
     (tmp_path / "b.txt").write_text("beta\n", encoding="utf-8")
     return Page(
@@ -24,6 +24,7 @@ def build_native_agent(tmp_path, outputs):
         SessionStore(tmp_path / ".page" / "sessions"),
         approval_policy="auto",
         tool_protocol="native",
+        **kwargs,
     )
 
 
@@ -108,6 +109,90 @@ def test_two_calls_in_one_turn_consume_two_steps_of_budget(tmp_path):
 
     assert agent.current_task_state.attempts == 2
     assert agent.current_task_state.tool_steps == 2
+
+
+def test_batch_respects_remaining_budget_and_returns_all_results(tmp_path):
+    agent = build_native_agent(
+        tmp_path,
+        [
+            ModelResponse(tool_calls=[read("a.txt", "first_read")]),
+            ModelResponse(tool_calls=[
+                ToolCall("invalid", "", {"path": "b.txt"}),
+                read("b.txt", "second_read"),
+                ToolCall("over_budget", "write_file", {"path": "extra.txt", "content": "extra"}),
+            ]),
+            ModelResponse(text="done"),
+        ],
+        max_steps=2,
+    )
+
+    with patch.object(agent.model_client, "complete", wraps=agent.model_client.complete) as complete:
+        assert agent.ask("Read both files within the budget") == "done"
+
+    assert agent.current_task_state.tool_steps == 2
+    assert agent.current_task_state.attempts == 3
+    assert not (tmp_path / "extra.txt").exists()
+    assert agent.action_journal.summary()["items"] == []
+    assert "FINALIZATION PHASE" in agent.model_client.prompts[-1]
+
+    observations = complete.call_args.kwargs["observations"]
+    assert [item["call_id"] for item in observations] == ["invalid", "second_read", "over_budget"]
+    assert [item["is_error"] for item in observations] == [True, False, True]
+    assert "beta" in observations[1]["content"]
+    assert "tool-call budget is exhausted" in observations[2]["content"]
+
+    events = [
+        json.loads(line)
+        for line in agent.run_store.trace_path(agent.current_task_state).read_text(encoding="utf-8").splitlines()
+    ]
+    requested = [event["tool_call_id"] for event in events if event["event"] == "tool_requested"]
+    results = [event for event in events if event["event"] == "tool_executed"]
+    assert requested == [event["tool_call_id"] for event in results]
+    assert [event["tool_status"] for event in results] == ["ok", "rejected", "ok", "rejected"]
+    assert results[1]["tool_error_code"] == "invalid_tool_call"
+    assert results[-1]["tool_error_code"] == "tool_step_limit"
+
+
+def test_finalization_rejects_new_native_calls_with_results(tmp_path):
+    agent = build_native_agent(
+        tmp_path,
+        [
+            ModelResponse(tool_calls=[read("a.txt", "first_read")]),
+            ModelResponse(tool_calls=[
+                ToolCall("late_write", "write_file", {"path": "extra.txt", "content": "extra"}),
+            ]),
+        ],
+        max_steps=1,
+    )
+
+    agent.ask("Read a file and summarize")
+
+    assert agent.current_task_state.stop_reason == "step_limit_reached"
+    assert agent.current_task_state.tool_steps == 1
+    assert agent.current_task_state.attempts == 2
+    assert not (tmp_path / "extra.txt").exists()
+    observations = agent.model_request_kwargs()["observations"]
+    assert [item["call_id"] for item in observations] == ["late_write"]
+    assert observations[0]["is_error"] is True
+    assert "tool-call budget is exhausted" in observations[0]["content"]
+
+
+def test_finalization_does_not_send_results_for_text_only_native_response(tmp_path):
+    agent = build_native_agent(
+        tmp_path,
+        [
+            ModelResponse(tool_calls=[read("a.txt", "first_read")]),
+            ModelResponse(text='<tool>{"name":"write_file","args":{"path":"extra.txt","content":"extra"}}</tool>'),
+        ],
+        max_steps=1,
+    )
+
+    agent.ask("Read a file and summarize")
+
+    assert agent.current_task_state.stop_reason == "step_limit_reached"
+    assert agent.current_task_state.tool_steps == 1
+    assert not (tmp_path / "extra.txt").exists()
+    assert agent.model_request_kwargs()["observations"] == []
 
 
 def test_next_request_carries_one_result_per_call_in_call_order(tmp_path):

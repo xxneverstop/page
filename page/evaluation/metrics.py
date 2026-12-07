@@ -251,7 +251,14 @@ class _MemoryExperimentModelClient(FakeModelClient):
         return f"<final>{self.expected_fact.capitalize()}.</final>"
 
 
-def _build_memory_experiment_agent(workspace_root, expected_fact, filename):
+def _memory_variant_flags(variant):
+    # 检查点会记录功能开关，同一变体从准备任务到追问使用同一配置。
+    if variant == "memory_off":
+        return {"memory": False, "relevant_memory": False}
+    return None
+
+
+def _build_memory_experiment_agent(workspace_root, expected_fact, filename, feature_flags=None):
     workspace = WorkspaceContext.build(workspace_root)
     store = SessionStore(workspace_root / ".page" / "sessions")
     return Page(
@@ -259,6 +266,7 @@ def _build_memory_experiment_agent(workspace_root, expected_fact, filename):
         workspace=workspace,
         session_store=store,
         approval_policy="auto",
+        feature_flags=feature_flags,
     )
 
 
@@ -284,13 +292,12 @@ def _run_memory_variant(mode):
         workspace_root = Path(temp_dir)
         (workspace_root / "README.md").write_text("demo\n", encoding="utf-8")
         (workspace_root / "facts.txt").write_text("deploy key is red\n", encoding="utf-8")
-        agent = _build_memory_experiment_agent(workspace_root, "deploy key is red", "facts.txt")
+        agent = _build_memory_experiment_agent(
+            workspace_root, "deploy key is red", "facts.txt", feature_flags=_memory_variant_flags(mode),
+        )
         assert agent.ask("Read facts.txt and remember the key fact.") == "Done."
 
-        if mode == "memory_off":
-            agent.feature_flags["memory"] = False
-            agent.feature_flags["relevant_memory"] = False
-        elif mode == "memory_irrelevant":
+        if mode == "memory_irrelevant":
             _set_irrelevant_memory(agent)
 
         result = agent.ask("What color is the deploy key?")
@@ -381,12 +388,11 @@ def _run_memory_task_variant(task, variant):
         workspace_root = Path(temp_dir)
         (workspace_root / "README.md").write_text("demo\n", encoding="utf-8")
         _write_memory_task_files(workspace_root, task)
-        agent = _build_memory_experiment_agent(workspace_root, task["fact"], task["filename"])
+        agent = _build_memory_experiment_agent(
+            workspace_root, task["fact"], task["filename"], feature_flags=_memory_variant_flags(variant),
+        )
         assert agent.ask(_bootstrap_prompt(task)) == "Done."
-        if variant == "memory_off":
-            agent.feature_flags["memory"] = False
-            agent.feature_flags["relevant_memory"] = False
-        elif variant == "memory_irrelevant":
+        if variant == "memory_irrelevant":
             _set_irrelevant_memory_for_task(agent)
         result = agent.ask(_followup_prompt(task))
         task_state = agent.current_task_state
@@ -425,7 +431,11 @@ def run_large_scale_memory_experiment(repetitions=5):
                 "avg_tool_steps": _safe_mean(row["tool_steps"] for row in rows),
                 "avg_attempts": _safe_mean(row["attempts"] for row in rows),
                 "correct_rate": _safe_ratio(sum(1 for row in rows if row["correct"]), len(rows)),
-                "memory_hit_rate": _safe_ratio(sum(1 for row in rows if row["repeated_reads"] == 0), len(rows)),
+                # 停机或答错也可能没有工具调用，只有答对且没有重读的样本算命中。
+                "memory_hit_rate": _safe_ratio(
+                    sum(1 for row in rows if row["correct"] and row["repeated_reads"] == 0),
+                    len(rows),
+                ),
             }
             for variant, rows in variants.items()
         },
@@ -687,7 +697,7 @@ def _truncate_read_history(agent):
     agent.session_path = agent.session_store.save(agent.session)
 
 
-def _build_real_agent(workspace_root, provider, approval_policy="auto", read_only=False):
+def _build_real_agent(workspace_root, provider, approval_policy="auto", read_only=False, feature_flags=None):
     workspace = WorkspaceContext.build(workspace_root)
     store = SessionStore(workspace_root / ".page" / "sessions")
     return Page(
@@ -696,6 +706,7 @@ def _build_real_agent(workspace_root, provider, approval_policy="auto", read_onl
         session_store=store,
         approval_policy=approval_policy,
         read_only=read_only,
+        feature_flags=feature_flags,
     )
 
 
@@ -712,12 +723,11 @@ def run_real_memory_experiment(provider="gpt", repetitions=1):
                     workspace_root = Path(temp_dir)
                     (workspace_root / "README.md").write_text("demo\n", encoding="utf-8")
                     _write_memory_task_files(workspace_root, task)
-                    agent = _build_real_agent(workspace_root, provider)
+                    agent = _build_real_agent(
+                        workspace_root, provider, feature_flags=_memory_variant_flags(variant),
+                    )
                     agent.ask(f"Read {task['filename']} and remember the exact line. After you know it, reply with Done only.")
-                    if variant == "memory_off":
-                        agent.feature_flags["memory"] = False
-                        agent.feature_flags["relevant_memory"] = False
-                    elif variant == "memory_irrelevant":
+                    if variant == "memory_irrelevant":
                         _set_irrelevant_memory_for_task(agent)
                     _inject_memory_noise(agent)
                     _truncate_read_history(agent)

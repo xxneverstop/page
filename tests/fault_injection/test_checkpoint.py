@@ -1,6 +1,9 @@
 import json
 
+import pytest
+
 from page import FakeModelClient, Page, SessionStore, WorkspaceContext
+from page.core.durability.action_journal import InjectedCrash
 from page.core.recovery.checkpoint import (
     CHECKPOINT_FULL_VALID_STATUS,
     CHECKPOINT_NONE_STATUS,
@@ -149,7 +152,7 @@ def test_resume_prompt_uses_checkpoint_state_not_just_history(tmp_path):
                 "key_files": [{"path": "runtime.py", "freshness": "abc"}],
                 "freshness": {"runtime.py": "abc"},
                 "summary": "Resume from the latest checkpoint",
-                "runtime_identity": {"workspace_fingerprint": "old-fingerprint"},
+                "runtime_identity": {"workspace_fingerprint": agent.workspace.fingerprint()},
             }
         },
     }
@@ -287,6 +290,59 @@ def test_stopping_on_mismatch_keeps_the_mismatch_visible_on_retry(tmp_path):
         approval_policy="auto",
     )
     assert fixed.ask("Continue the task") == "Resumed."
+
+
+def test_stale_checkpoint_file_cannot_mask_runtime_identity_mismatch(tmp_path):
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("alpha\n", encoding="utf-8")
+    agent = build_agent(
+        tmp_path,
+        ['<tool>{"name":"read_file","args":{"path":"sample.txt"}}</tool>', "<final>Read.</final>"],
+        max_steps=6,
+        fault_injection="after_checkpoint_before_final",
+    )
+    with pytest.raises(InjectedCrash, match="after_checkpoint_before_final"):
+        agent.ask("Read the sample")
+
+    session_id = agent.session["id"]
+    store = agent.session_store
+    saved_checkpoints = store.load(session_id)["checkpoints"]
+    file_path.write_text("beta\n", encoding="utf-8")
+
+    # 重启会重新读会话。两次都应保留发生中断时的检查点，供下一次核对。
+    for _ in range(2):
+        model = FakeModelClient(["<final>Should not reach the model.</final>"])
+        resumed = Page.from_session(
+            model, build_workspace(tmp_path), store, session_id, approval_policy="auto", max_steps=5,
+        )
+
+        assert resumed.ask("Continue the task").startswith("Stopped because the runtime identity differs")
+        assert model.prompts == []
+        assert store.load(session_id)["checkpoints"] == saved_checkpoints
+        assert file_path.read_text(encoding="utf-8") == "beta\n"
+
+        task_state = resumed.current_task_state
+        report = resumed.run_store.load_report(task_state)
+        assert report["stop_reason"] == "runtime_identity_mismatch"
+        assert report["prompt_metadata"]["stale_paths"] == ["sample.txt"]
+        assert report["runtime_identity_mismatches"] == [{"field": "max_steps", "checkpoint": 6, "current": 5}]
+        events = {
+            json.loads(line)["event"]
+            for line in resumed.run_store.trace_path(task_state).read_text(encoding="utf-8").splitlines()
+        }
+        assert "runtime_identity_mismatch" in events
+        assert not events.intersection({"model_requested", "checkpoint_created"})
+
+    fixed = Page.from_session(
+        FakeModelClient(["<final>Resumed.</final>"]),
+        build_workspace(tmp_path),
+        store,
+        session_id,
+        approval_policy="auto",
+        max_steps=6,
+    )
+    assert fixed.ask("Continue the task") == "Resumed."
+    assert fixed.last_prompt_metadata["resume_status"] == "partial-stale"
 
 
 def test_resume_marks_schema_mismatch_when_checkpoint_version_is_incompatible(tmp_path):

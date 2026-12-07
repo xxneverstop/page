@@ -315,13 +315,13 @@ class AgentLoop:
             )
 
             if kind == "tool":
-                if finalizing:
+                if finalizing and not (agent.tool_protocol == "native" and isinstance(raw, ModelResponse) and raw.tool_calls):
                     finish_iteration("finalization_tool_rejected", next_step="stop")
                     break
                 for position, call in enumerate(calls, start=1):
-                    # 不合格的调用（结构有缺、或回复被截断）不执行，直接回错误结果；
-                    # 步数预算只算真正执行的调用。
-                    executed = "args" in call
+                    # 核对本次 ask 的累计步数。结构无效或超额的调用仍配对返回结果。
+                    valid = "args" in call
+                    executed = valid and task_state.tool_steps < agent.max_steps
                     if executed:
                         tool_steps += 1
                         task_state.record_tool(call["name"])
@@ -352,6 +352,10 @@ class AgentLoop:
                             result = tool_result.content
                             is_error = tool_result.metadata.get("tool_status") != "ok"
                             tool_metadata = dict(tool_result.metadata or {})
+                        elif valid:
+                            result = f'Tool call "{name}" was not executed: the tool-call budget is exhausted.'
+                            is_error = True
+                            tool_metadata = {"tool_status": "rejected", "tool_error_code": "tool_step_limit"}
                         else:
                             result = call["content"]
                             is_error = True
@@ -387,6 +391,10 @@ class AgentLoop:
                             **tool_metadata,
                         },
                     )
+                # 原生续接可能跨 ask 保留。收尾轮补齐拒绝结果后再停止。
+                if finalizing:
+                    finish_iteration("finalization_tool_rejected", next_step="stop")
+                    break
                 # 一轮的全部调用都执行完才建检查点：崩溃恢复的最小单位是“整轮”。
                 agent.run_store.write_task_state(task_state)
                 checkpoint = agent.create_checkpoint(task_state, user_message, trigger="tool_executed")

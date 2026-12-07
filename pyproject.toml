@@ -23,6 +23,8 @@ include = ["page*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Viewer 和 scripts 从源码目录运行，测试需要从仓库根目录导入它们。
+pythonpath = ["."]
 addopts = "-p no:cacheprovider"
 markers = [
   "slow: deterministic benchmark or ablation suites not required for the interview smoke test",

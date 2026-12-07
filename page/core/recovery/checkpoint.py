@@ -95,10 +95,11 @@ def evaluate_resume_state(agent):
                         {"field": key, "checkpoint": saved_identity.get(key), "current": current_identity.get(key)}
                     )
             mismatch_fields.sort()
-            if stale_paths:
-                status = CHECKPOINT_PARTIAL_STALE_STATUS
-            elif mismatch_fields:
+            # 身份不匹配时先拒绝恢复，避免处理过期文件时用当前配置覆盖检查点。
+            if mismatch_fields:
                 status = CHECKPOINT_WORKSPACE_MISMATCH_STATUS
+            elif stale_paths:
+                status = CHECKPOINT_PARTIAL_STALE_STATUS
             else:
                 status = CHECKPOINT_FULL_VALID_STATUS
 

@@ -27,5 +27,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-p no:cacheprovider"
 markers = [
-  "slow: deterministic benchmark or ablation suites not required for the interview smoke test",
+  "slow: longer integration, recovery and benchmark checks",
 ]

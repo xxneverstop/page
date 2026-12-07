@@ -14,7 +14,7 @@ def build_agent(tmp_path, outputs):
     )
 
 
-def test_agent_loop_runs_same_control_flow_as_pico_ask(tmp_path):
+def test_agent_loop_reads_file_and_writes_report(tmp_path):
     (tmp_path / "hello.txt").write_text("alpha\n", encoding="utf-8")
     agent = build_agent(
         tmp_path,
@@ -31,7 +31,7 @@ def test_agent_loop_runs_same_control_flow_as_pico_ask(tmp_path):
     assert agent.run_store.report_path(agent.current_task_state.run_id).exists()
 
 
-def test_pico_ask_delegates_to_agent_loop(tmp_path):
+def test_page_ask_returns_final_answer(tmp_path):
     agent = build_agent(tmp_path, ["<final>Facade works.</final>"])
 
     assert agent.ask("Use facade") == "Facade works."

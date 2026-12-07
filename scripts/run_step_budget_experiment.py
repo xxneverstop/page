@@ -24,12 +24,12 @@ def build_arg_parser():
     parser = argparse.ArgumentParser(
         description="Run an offline FakeModel comparison of tool-step budgets."
     )
-    parser.add_argument("--mode", choices=("fake",), default="fake")
     parser.add_argument("--budgets", type=_comma_ints, default=_comma_ints("3,6,9"))
     parser.add_argument("--benchmark-path", default=str(ROOT / "benchmarks/coding_tasks.json"))
     parser.add_argument("--task-ids", default="", help="Optional comma-separated task ids.")
     parser.add_argument("--repetitions", type=int, default=1)
-    parser.add_argument("--max-total-runs", type=int, default=36)
+    # 默认的 13 个固定任务要分别跑三档预算，共 39 次。
+    parser.add_argument("--max-total-runs", type=int, default=40)
     parser.add_argument("--workspace-root", default=str(ROOT / "artifacts/step-budget-workspaces"))
     parser.add_argument("--output-json", required=True)
     return parser

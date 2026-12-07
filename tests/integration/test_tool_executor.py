@@ -30,7 +30,7 @@ def test_tool_executor_returns_content_and_metadata_without_side_channel(tmp_pat
     assert result.metadata["workspace_changed"] is False
 
 
-def test_pico_run_tool_keeps_compatibility_metadata(tmp_path):
+def test_page_run_tool_returns_result_text(tmp_path):
     agent = build_agent(tmp_path)
 
     content = agent.run_tool("read_file", {"path": "README.md", "start": 1, "end": 1})

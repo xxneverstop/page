@@ -2,15 +2,11 @@
 
 ## 项目定位
 
-Page 是一个用 Python 实现的本地 Coding Agent Harness，零第三方运行时依赖。它是一个**学习型简历项目**，目标是把 Agent 的基础能力做扎实并留下可复跑的证据，不追求做通用产品。开发与验收的依据是 [Roadmap v2](docs/roadmap/roadmap-v2.md)，动手前先看对应阶段。
+Page 是一个以 Python 标准库实现的本地 Coding Agent Harness。当前执行链路由 CLI、Agent Loop、上下文与记忆、Provider、工具审批、会话恢复和运行工件组成。改动前先看 README 的实际入口，再按需要阅读源码和对应的 Roadmap 阶段。
 
-三个核心方向和两个亮点：
-
-- **Context & Skill Engineering**：有限上下文里保留重要约束、过滤过期内容、按需注入任务知识。
-- **Reliable Agent Runtime**：模型根据工具反馈继续修复；进程中断后沿用已有结果安全恢复。
-- **Agent Evaluation & Optimization**：用固定任务、独立 Verifier 和配对实验衡量收益、成本和限制。
-
-两个亮点方向都要做：**可靠执行与恢复**（动作日志、前后状态对账、崩溃循环的出口）和**上下文 / Skill 工程**（摘要式压缩、Skill 的按需加载）。每条能力都要能链接到源码、测试和可复跑的工件。
+- 运行能力以 `page/core/` 和对应回归测试为依据。Viewer 的只读检查格式见 [Trace 说明](TRACE_FORMAT.md)。
+- 固定评测使用 `benchmarks/coding_tasks.json` 和测试 fixture。通过 `scripts/run_benchmark.py` 生成本次工件，报告放在 `artifacts/`。
+- 归档资料位于 `docs/`。历史命令和数字以记录时的版本和工件为准。计划能力见 [Roadmap v2](docs/roadmap/roadmap-v2.md)。
 
 ## 项目实施原则
 
@@ -21,7 +17,6 @@ Page 是一个用 Python 实现的本地 Coding Agent Harness，零第三方运�
 
 - **按职责组织代码。** `AgentLoop.run` 集中保留控制顺序，协议、工具、持久化和观测细节放在对应模块。按职责拆分，优先沿用已有边界。
 - **注释解释设计约束。** 关键模块用简洁中文说明职责。关键流程说明状态何时变化、为何保存，以及异常后的处理。名称清楚的简单代码可直接阅读。
-
 - **先回答，再动手。** 被问到问题时先回答；被要求分析时只分析，等明确要求再修改。
 - **收到反馈先表态。** 用户对分析或方案提出意见时，先说同意还是不同意，再说改了什么。
 - **改之前先看同类实现。** 提出修复或新设计前，先看本项目里同类模块（其他 Provider、工具、命令）怎么处理同一个问题，并沿用那套做法；要偏离时说明原因。

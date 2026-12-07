@@ -20,14 +20,12 @@ DEFAULT_DEEPSEEK_ARTIFACT = ROOT / "artifacts/interview-recovery-deepseek.json"
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Run the Page recovery interview demo.")
-    parser.add_argument("--scenario", default="recovery", choices=("recovery",))
     parser.add_argument("--model", default="fake", choices=("fake", "deepseek"))
     parser.add_argument("--repetitions", type=int, default=None)
     parser.add_argument("--output", default=None)
     parser.add_argument("--task", action="append", choices=RECOVERY_EXPERIMENT_TASKS)
     parser.add_argument("--mode", action="append", choices=("blind", "guarded"))
     parser.add_argument("--show-latest", action="store_true")
-    parser.add_argument("--all", action="store_true", help="Compatibility alias for the offline recovery demo.")
     return parser
 
 
@@ -49,7 +47,7 @@ def _print_summary(payload, artifact_path):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    model = "fake" if args.all else args.model
+    model = args.model
     default_path = DEFAULT_DEEPSEEK_ARTIFACT if model == "deepseek" else DEFAULT_FAKE_ARTIFACT
     artifact_path = Path(args.output) if args.output else default_path
     if args.show_latest:

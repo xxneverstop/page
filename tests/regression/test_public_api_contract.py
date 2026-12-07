@@ -39,7 +39,7 @@ def test_public_api_exports_current_names_only():
     ]
 
 
-def test_build_agent_returns_pico(tmp_path):
+def test_build_agent_returns_page(tmp_path):
     (tmp_path / "README.md").write_text("demo\n", encoding="utf-8")
     args = build_arg_parser().parse_args(["--cwd", str(tmp_path), "--approval", "auto"])
 
@@ -67,7 +67,7 @@ def test_lightweight_package_split_uses_package_paths_without_legacy_shims():
         assert not (package_root / legacy_package).exists()
 
 
-def test_packaging_discovers_pico_subpackages():
+def test_packaging_discovers_page_subpackages():
     pyproject_text = Path("pyproject.toml").read_text(encoding="utf-8")
 
     assert "[tool.setuptools.packages.find]" in pyproject_text
@@ -84,22 +84,16 @@ def test_public_api_exports_resolve_through_package_path():
     assert Path(page_pkg.__file__).as_posix().endswith("/page/__init__.py")
 
 
-def test_reviewer_skeleton_docs_exist():
-    review_pack = Path("docs/review-pack/README.md")
+def test_readme_links_current_entrypoints():
+    root = Path(__file__).resolve().parents[2]
+    readme = (root / "README.md").read_text(encoding="utf-8")
 
-    assert review_pack.exists()
-
-    review_text = review_pack.read_text(encoding="utf-8")
-    assert "Project pitch" in review_text
-    assert "Architecture map" in review_text
-    assert "Benchmark evidence" in review_text
-    assert "Sample run artifact list" in review_text
-
-    # The review pack points to the headings available in a clean checkout.
-    readme_text = Path("README.md").read_text(encoding="utf-8")
+    # 两个标题给归档文档保留入口。实现和运行路径以当前项目文件为准。
     for heading in ("核心流程", "会话恢复与验证"):
-        assert f"../../README.md#{heading})" in review_text
-        assert f"## {heading}\n" in readme_text
+        assert f"## {heading}\n" in readme
+    for entrypoint in ("page/core/agent_loop.py", "viewer/server.py", "scripts/run_benchmark.py"):
+        assert entrypoint in readme
+        assert (root / entrypoint).is_file()
 
 
 def test_package_import_surface_includes_cli_entrypoints():

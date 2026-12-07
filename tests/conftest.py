@@ -29,7 +29,7 @@ SLOW_TEST_NAMES = {
     "test_resume_marks_no_checkpoint_when_session_has_no_checkpoint_state",
     "test_agent_runs_tool_then_final",
     "test_explicit_memory_promotion_dedupes_duplicate_durable_note",
-    "test_agent_loop_runs_same_control_flow_as_pico_ask",
+    "test_agent_loop_reads_file_and_writes_report",
     "test_resume_prompt_uses_checkpoint_state_not_just_history",
     "test_successful_run_persists_run_artifacts_and_stop_reason",
     "test_agent_retries_after_empty_model_output",

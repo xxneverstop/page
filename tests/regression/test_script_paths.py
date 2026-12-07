@@ -37,25 +37,6 @@ def load_script(name):
                 "workspace_root": "artifacts/step-budget-workspaces",
             },
         ),
-        (
-            "run_large_scale_experiments",
-            [
-                "--benchmark-artifact", "benchmark.json",
-                "--runs-root", "runs",
-                "--provider-output-json", "provider.json",
-                "--resume-output-json", "resume.json",
-                "--resume-output-markdown", "resume.md",
-                "--memory-output-json", "memory.json",
-                "--context-output-json", "context.json",
-                "--security-output-json", "security.json",
-                "--final-report-markdown", "report.md",
-            ],
-            {
-                "provider_benchmark_path": "benchmarks/coding_tasks.json",
-                "provider_workspace_root": "artifacts/provider-workspaces",
-                "provider_artifact_root": "artifacts/provider-artifacts",
-            },
-        ),
     ],
 )
 def test_default_paths_use_project_root_and_explicit_paths_use_cwd(tmp_path, monkeypatch, name, required, paths):
@@ -96,12 +77,35 @@ def test_recovery_demo_paths_work_outside_project_without_running_models(tmp_pat
     assert json.loads(capsys.readouterr().out)["task_runs"] == 1
 
 
+def test_fixed_benchmark_paths_from_outside_project(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    script = load_script("run_benchmark")
+    assert script.ARTIFACTS_ROOT == ROOT / "artifacts"
+    artifacts = tmp_path / "artifacts"
+    monkeypatch.setattr(script, "ARTIFACTS_ROOT", artifacts)
+    task = "sample_beta_locked"
+
+    assert script.main(["--task", task]) == 0
+    [default_report] = artifacts.glob("benchmark-*/benchmark.json")
+    data = json.loads(default_report.read_text(encoding="utf-8"))
+    assert data["benchmark"]["run_count"] == 1
+    assert data["rows"][0]["id"] == task
+    assert (default_report.parent / "workspaces" / data["rows"][0]["report_relpath"]).is_file()
+
+    assert script.main(["--task", task, "--repetitions", "2", "--output", "reports/selected.json"]) == 0
+    selected = json.loads((outside / "reports" / "selected.json").read_text(encoding="utf-8"))
+    assert selected["benchmark"]["run_count"] == 2
+    assert [row["id"] for row in selected["rows"]] == [task, task]
+    assert default_report.is_file()
+
+
 @pytest.mark.parametrize(
     "name",
     [
         "run_provider_experiments",
-        "run_large_scale_experiments",
-        "collect_resume_metrics",
+        "run_benchmark",
         "run_step_budget_experiment",
         "interview_demo",
     ],

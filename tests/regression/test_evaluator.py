@@ -1,10 +1,12 @@
 import json
+import subprocess
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 
+from page import WorkspaceContext
 from page.evaluation.evaluator import (
     BenchmarkEvaluator,
     load_benchmark,
@@ -201,6 +203,40 @@ def test_run_task_anchors_paths_to_fixture_copy_even_inside_repo_workspace():
         assert row["status"] == "pass"
         readme_path = workspace_root / row["fixture_copy_relpath"] / "README.md"
         assert "This fixture is a locked benchmark workspace." in readme_path.read_text(encoding="utf-8")
+
+
+def test_recovery_benchmark_keeps_fixture_context_inside_a_git_repository(tmp_path, monkeypatch):
+    # fixture 使用本地配置，隔离宿主为当前仓库传入的 Git 配置。
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=parent, check=True)
+    subprocess.run(
+        [
+            "git", "-c", "user.name=Page Test", "-c", "user.email=test@example.test",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "parent-only commit",
+        ],
+        cwd=parent,
+        check=True,
+    )
+    (parent / "README.md").write_text("parent-only project instructions\n", encoding="utf-8")
+    actual_repo = WorkspaceContext.build(parent, repo_root_override=parent)
+    assert actual_repo.recent_commits[0].endswith("parent-only commit")
+    workspace_root = parent / "artifacts"
+    result = run_fixed_benchmark(
+        artifact_path=workspace_root / "benchmark.json",
+        workspace_root=workspace_root / "workspaces",
+        task_ids=["freshness_reanchor_resume"],
+    )
+
+    assert result["summary"]["passed"] == 1
+    row = result["rows"][0]
+    assert row["stop_reason"] == "final_answer_returned"
+    assert row["model_requests"] == 1
+    prompt_metadata = row["report"]["prompt_metadata"]
+    assert prompt_metadata["workspace_changed"] is False
+    assert prompt_metadata["recent_commits"] == 0
+    assert prompt_metadata["workspace_docs"] == 0
 
 
 def test_summarize_rows_counts_failure_categories():

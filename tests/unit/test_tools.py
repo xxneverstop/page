@@ -23,7 +23,7 @@ def build_agent(tmp_path, outputs, **kwargs):
     )
 
 
-def test_tool_context_supports_file_tools_without_full_pico(tmp_path):
+def test_tool_context_supports_file_tools_without_page_runtime(tmp_path):
     (tmp_path / "sample.txt").write_text("alpha\n", encoding="utf-8")
     context = ToolContext(
         root=tmp_path,

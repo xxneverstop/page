@@ -45,6 +45,7 @@ class WorkspaceContext:
     def __init__(self, cwd, repo_root, branch, default_branch, status, recent_commits, project_docs):
         self.cwd = cwd
         self.repo_root = repo_root
+        self.repo_root_override = None
         self.branch = branch
         self.default_branch = default_branch
         self.status = status
@@ -71,11 +72,22 @@ class WorkspaceContext:
             except Exception:
                 return fallback
 
-        repo_root = (
-            Path(repo_root_override).resolve()
-            if repo_root_override is not None
-            else Path(git(["rev-parse", "--show-toplevel"], str(cwd))).resolve()
-        )
+        detected_root = git(["rev-parse", "--show-toplevel"])
+        git_root = Path(detected_root).resolve() if detected_root else cwd
+        override = Path(repo_root_override).resolve() if repo_root_override is not None else None
+        repo_root = override if override is not None else git_root
+
+        branch = "-"
+        default_branch = "main"
+        status = "clean"
+        recent_commits = []
+        # 显式指定的 fixture 可能嵌在另一仓库内。只采集目标仓库自己的 Git 状态。
+        if override is None or (detected_root and git_root == override):
+            branch = git(["branch", "--show-current"], "-")
+            default_branch = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], "origin/main")
+            default_branch = default_branch.removeprefix("origin/")
+            status = clip(git(["status", "--short"], "clean"), 1500)
+            recent_commits = [line for line in git(["log", "--oneline", "-5"]).splitlines() if line]
         docs = {}
         # 同时扫描 repo_root 和 cwd，这样在子目录启动时也能看到本地文档；
         # 但用相对路径做 key，避免同一份文档被重复收集。
@@ -89,17 +101,17 @@ class WorkspaceContext:
                     continue
                 docs[key] = clip(path.read_text(encoding="utf-8", errors="replace"), 1200)
 
-        return cls(
+        workspace = cls(
             cwd=str(cwd),
             repo_root=str(repo_root),
-            branch=git(["branch", "--show-current"], "-") or "-",
-            default_branch=(
-                lambda branch: branch[len("origin/") :] if branch.startswith("origin/") else branch
-            )(git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], "origin/main") or "origin/main"),
-            status=clip(git(["status", "--short"], "clean") or "clean", 1500),
-            recent_commits=[line for line in git(["log", "--oneline", "-5"]).splitlines() if line],
+            branch=branch,
+            default_branch=default_branch,
+            status=status,
+            recent_commits=recent_commits,
             project_docs=docs,
         )
+        workspace.repo_root_override = override
+        return workspace
 
     def text(self):
         # 这段文本会被塞进 prompt prefix，作为相对稳定的基线上下文。

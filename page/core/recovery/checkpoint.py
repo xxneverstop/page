@@ -1,4 +1,4 @@
-"""Checkpoint and resume-state helpers."""
+"""保存可恢复的任务进度，并核对检查点记录的文件版本和运行配置。"""
 
 import uuid
 
@@ -60,10 +60,8 @@ def current_checkpoint(agent):
 
 
 def evaluate_resume_state(agent):
-    # 每轮组装 prompt 前都会重算并覆盖 session["resume_state"]，所以恢复判定
-    # 不是一次性结论。评测脚本是先建好 agent 再写入检查点的，所以进入一次
-    # 运行时必须重新评估，不能只信构造时算出的那一次。
-    # 发现环境不一致时运行会停下等人确认，不会再新建检查点把它盖掉。
+    """清理过期记忆，重新核对当前检查点，并把结果写回内存中的 Session。"""
+    # 检查点和文件可能在两轮之间变化，因此每次组装 Prompt 前都重新核对。
     previous_resume_state = dict(agent.session.get("resume_state", {}) or {})
     invalidated = agent.invalidate_stale_memory()
     checkpoint = current_checkpoint(agent)
@@ -157,6 +155,7 @@ def infer_next_step(task_state):
 
 
 def create_checkpoint(agent, task_state, user_message, trigger):
+    """追加检查点、推进当前引用，并将更新后的 Session 写入磁盘。"""
     state = checkpoint_state(agent)
     current = current_checkpoint(agent)
     checkpoint_id = "ckpt_" + uuid.uuid4().hex[:8]

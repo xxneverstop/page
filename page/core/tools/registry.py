@@ -1,15 +1,14 @@
-"""工具定义与执行辅助逻辑。
+"""定义内置工具、参数校验和实现，供 ToolExecutor 调用。
 
-可以把这个文件看成 agent 的能力白名单：模型能申请哪些动作、这些动作
-如何做参数校验，以及最终如何执行，都是在这里定义的。
+运行白名单、审批与动作对账由 ToolExecutor 负责。
 """
 
+import os
 import shutil
 import subprocess
 import textwrap
-import os
-from pathlib import Path
 from functools import partial
+from pathlib import Path
 
 from ..workspace import IGNORED_PATH_NAMES
 
@@ -314,8 +313,7 @@ def tool_write_file(context, args):
     path = context.path(args["path"])
     content = str(args["content"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep model-provided newlines byte-stable across Windows and POSIX so
-    # recovery postcondition hashes describe the exact persisted content.
+    # 保留模型提供的换行，确保 Windows 和 POSIX 都能用相同字节计算写入预期哈希。
     path.write_text(content, encoding="utf-8", newline="")
     return f"wrote {path.relative_to(context.root)} ({len(content)} chars)"
 

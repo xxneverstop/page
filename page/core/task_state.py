@@ -1,7 +1,6 @@
-"""一次 ask() 运行过程中的状态机快照。
+"""记录一次用户请求的轮次、工具步骤和停止状态。
 
-它回答的是：这次用户请求当前进行到哪了、调了多少次工具、最后为什么停下。
-这个对象会被不断写入 task_state.json，供运行中观察和运行后复盘。
+AgentLoop 更新状态，RunStore 将快照写入 task_state.json，供运行观测和复盘。
 """
 
 from dataclasses import dataclass
@@ -32,6 +31,8 @@ STOP_REASON_CONTEXT_OVERFLOW = "protected_context_overflow"
 
 @dataclass
 class TaskState:
+    """一次运行的可序列化快照，包含当前进度和恢复引用。"""
+
     run_id: str
     task_id: str
     user_request: str
@@ -67,12 +68,12 @@ class TaskState:
         )
 
     def record_attempt(self):
-        # attempt 统计的是“模型被调用了几轮”，不等于 tool_steps。
+        # 轮次在构建 Context 前计数，提前停止也会保留这次尝试。
         self.attempts += 1
         return self
 
     def record_tool(self, name):
-        # tool_steps 只统计真正进入执行阶段的工具调用次数。
+        # 交给执行器的调用占用预算，执行器仍可能拒绝参数或审批。
         self.tool_steps += 1
         self.last_tool = str(name or "")
         return self

@@ -1,4 +1,4 @@
-"""Narrow context passed from runtime into tool functions."""
+"""工具实现依赖的工作区路径、Shell 环境和委派入口。"""
 
 from dataclasses import dataclass
 from pathlib import Path

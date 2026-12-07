@@ -1,4 +1,4 @@
-"""Markdown reports rendered from evaluation results and saved artifacts."""
+"""把评测结果或已有工件渲染为 Markdown，沿用工件中的指标口径。"""
 
 import json
 from pathlib import Path

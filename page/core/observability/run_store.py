@@ -1,8 +1,4 @@
-"""运行工件落盘。
-
-session.json 负责保存“可恢复的会话状态”；RunStore 负责保存“单次运行的审计工件”，
-例如 task_state、trace 和 report。两者分开后，恢复现场和复盘证据不会混在一起。
-"""
+"""按运行 ID 保存 TaskState、Trace 和报告，供评测和 Viewer 读取。"""
 
 import json
 import tempfile
@@ -16,6 +12,8 @@ def _run_id(value):
 
 
 class RunStore:
+    """TaskState 和报告采用原子替换，Trace 随运行事件逐行追加。"""
+
     def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)

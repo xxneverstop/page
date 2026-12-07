@@ -1,15 +1,7 @@
-"""Normalize Page trace events into one read-only inspection model.
+"""从当前及旧版 Trace 生成 Viewer 共用的只读检查模型。
 
-The viewer consumes both current detailed traces and older compact traces. This
-module keeps compatibility rules in one place so every UI view shares the same
-iteration, model, tool, context, and metric interpretation.
-
-Design rules:
-- Raw events stay the single source of evidence; derived views reference them
-  by ``event_id`` instead of copying large Prompt/HTTP/tool bodies around.
-- Missing evidence is reported as unknown, never synthesized into a success.
-- Viewer-inferred IDs are marked so runtime records and compatibility guesses
-  stay distinguishable.
+派生视图通过 event_id 引用 Prompt、HTTP 和工具正文所在的原始事件。
+从旧记录推断的 ID 带有来源标记，缺少证据的状态保留为 unknown。
 """
 
 from __future__ import annotations

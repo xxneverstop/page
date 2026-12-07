@@ -8,7 +8,9 @@
 | 参考哪些项目、哪个阶段看谁、Page 与它们的已知差异 | [参考项目规范](references.md) |
 | 项目安装、模型配置和 CLI 使用 | [根 README](../README.md) |
 | 目标架构、上下文与运行边界 | [Roadmap v2 首轮目标](roadmap/roadmap-v2.md#项目定位与首轮目标) |
-| 一次 `ask()` 的完整执行链路和必读代码 | [S1 代码阅读指南](plans/2026-11-25-01-s1-code-reading-guide.md) |
+| 当前模块职责、调用顺序和状态流转 | [Page 源码导览](architecture.md) |
+| 代码规整的基线、迁移与回归 | [代码规整与回归记录](plans/2026-12-06-01-code-organization.md) |
+| S1 初期的执行链路与 Viewer 阅读路线 | [S1 代码阅读指南](plans/2026-11-25-01-s1-code-reading-guide.md) |
 | S0A–S0B 的环境基线与结构迁移 | [实施计划](plans/2026-11-24-01-roadmap-s0a-s0b.md)、[S0A 离线基线](../benchmarks/results/s0a-baseline-2026-11-24/README.md) |
 | 本机安装、启动、观测与测试 | [本机开发运行指南（Windows）](develop/本机开发运行指南-Windows.md) |
 | 五分钟演示、实验报告与面试问答 | [面试评审包](review-pack/README.md) |

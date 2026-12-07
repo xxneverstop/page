@@ -1,17 +1,15 @@
-"""Prompt 组装与上下文预算控制。
+"""将稳定前缀、恢复提示、记忆和会话历史组装成本轮 Prompt。
 
-这个模块负责决定：每一轮到底把多少 prefix、memory、相关笔记、历史
-以及当前用户请求送进模型。
+按字符分配分段预算，并记录每段保留了多少内容，供 Trace 和报告读取。
 """
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 from dataclasses import dataclass
 
 from . import memory as memorylib
-
 
 DEFAULT_TOTAL_BUDGET = 12000
 DEFAULT_SECTION_BUDGETS = {
@@ -38,7 +36,7 @@ class ProtectedContextOverflow(ValueError):
     pass
 
 
-def _tail_clip(text, limit):
+def _clip_to_budget(text, limit):
     text = str(text)
     if limit <= 0:
         return ""
@@ -84,25 +82,9 @@ class ContextManager:
         self.reduction_order = tuple(reduction_order or DEFAULT_REDUCTION_ORDER)
 
     def build(self, user_message):
-        """按预算组装一轮完整 prompt。
+        """返回本轮 Prompt 与预算、召回和历史过滤的元数据。
 
-        为什么存在：
-        仅靠用户这一轮输入，模型并不知道当前仓库状态、会话里已经读过什么、
-        哪些旧信息还值得继续参考。这个函数负责把“稳定基线 + 工作记忆 +
-        相关笔记 + 历史 + 当前请求”拼成真正发给模型的 prompt。
-
-        输入 / 输出：
-        - 输入：`user_message`，也就是用户当前这一轮的新请求。
-        - 输出：`(prompt, metadata)`。
-          `prompt` 是最终发送给模型的文本；
-          `metadata` 记录了每个 section 的原始长度、裁剪后的长度、是否触发了
-          预算收缩等信息，后续会进入 trace/report，便于解释这轮 prompt
-          是怎么被拼出来的。
-
-        在 agent 链路里的位置：
-        它位于 `Pico.ask()` 的每轮模型调用之前，是“真正发请求给模型”
-        的最后一道组装工序。`WorkspaceContext` 提供稳定前缀，`LayeredMemory`
-        提供工作记忆，这个函数则把它们和当前请求合成一份可控大小的 prompt。
+        恢复提示和当前请求是受保护段，单独超出总预算时由 Agent Loop 停机。
         """
         user_message = str(user_message)
         self.section_floors = self._compute_section_floors()
@@ -139,29 +121,33 @@ class ContextManager:
         if memory_enabled and relevant_memory_enabled and hasattr(self.agent, "memory") and hasattr(self.agent.memory, "retrieval_candidates"):
             selected_notes = self.agent.memory.retrieval_candidates(user_message, limit=RELEVANT_MEMORY_LIMIT)
 
-        if not context_reduction_enabled:
+        if context_reduction_enabled:
+            prompt, rendered, budgets, reduction_log = self._fit_sections(section_texts, selected_notes)
+        else:
             rendered = self._render_sections_without_reduction(section_texts, selected_notes=selected_notes)
             prompt = self._assemble_prompt(rendered)
-            metadata = self._metadata(
-                prompt=prompt,
-                rendered=rendered,
-                budgets={section: render.budget for section, render in rendered.items() if section != CURRENT_REQUEST_SECTION},
-                reduction_log=[],
-                selected_notes=selected_notes,
-                user_message=user_message,
-                section_texts=section_texts,
-            )
-            return prompt, metadata
+            budgets = {section: render.budget for section, render in rendered.items() if section != CURRENT_REQUEST_SECTION}
+            reduction_log = []
 
+        metadata = self._metadata(
+            prompt=prompt,
+            rendered=rendered,
+            budgets=budgets,
+            reduction_log=reduction_log,
+            selected_notes=selected_notes,
+            user_message=user_message,
+            section_texts=section_texts,
+        )
+        return prompt, metadata
+
+    def _fit_sections(self, section_texts, selected_notes):
         budgets = dict(self.section_budgets)
         rendered = self._render_sections(section_texts, budgets, selected_notes=selected_notes)
         prompt = self._assemble_prompt(rendered)
         reduction_log = []
 
-        # 如果 prompt 超预算，就按固定顺序不断压缩。
-        # 这里的顺序体现了平台偏好：
-        # 先牺牲 relevant_memory，再牺牲 history，然后才动 memory 和 prefix。
-        # 最新用户请求永远不裁剪，因为那是本轮最重要的输入。
+        # 从相关笔记开始压缩，再依次压缩历史、工作记忆和稳定前缀。
+        # 每段降低到下限后，才轮到下一段。
         while len(prompt) > self.total_budget:
             overflow = len(prompt) - self.total_budget
             reduced = False
@@ -189,18 +175,7 @@ class ContextManager:
             if not reduced:
                 break
 
-        metadata = self._metadata(
-            prompt=prompt,
-            rendered=rendered,
-            budgets=budgets,
-            reduction_log=reduction_log,
-            selected_notes=selected_notes,
-            user_message=user_message,
-            section_texts=section_texts,
-        )
-
-
-        return prompt, metadata
+        return prompt, rendered, budgets, reduction_log
 
     def _render_sections_without_reduction(self, section_texts, selected_notes=None):
         selected_notes = selected_notes or []
@@ -266,7 +241,7 @@ class ContextManager:
                 rendered[section] = self._render_history_section(int(budget or 0))
             else:
                 raw = section_texts[section]
-                rendered_text = _tail_clip(raw, int(budget)) if budget is not None else raw
+                rendered_text = _clip_to_budget(raw, int(budget)) if budget is not None else raw
                 rendered[section] = SectionRender(raw=raw, budget=int(budget) if budget is not None else 0, rendered=rendered_text, details={})
         return rendered
 
@@ -294,14 +269,14 @@ class ContextManager:
         rendered_notes = []
         while True:
             # 让每条 note 平分这一段的预算，避免一条超长笔记把其他笔记都挤掉。
-            rendered_notes = [_tail_clip(text, per_note_budget) for text in note_texts]
+            rendered_notes = [_clip_to_budget(text, per_note_budget) for text in note_texts]
             rendered = "\n".join([header] + [f"- {text}" for text in rendered_notes])
             if len(rendered) <= budget or per_note_budget <= 1:
                 break
             per_note_budget -= 1
 
         if len(rendered) > budget and budget > 0:
-            rendered = _tail_clip(raw, budget)
+            rendered = _clip_to_budget(raw, budget)
             rendered_notes = [rendered]
 
         return SectionRender(
@@ -360,13 +335,13 @@ class ContextManager:
                 if rendered_entries:
                     available -= sum(len(line) + 1 for line in rendered_entries)
                 available = max(20, available - 1)
-                candidate_lines = [_tail_clip(line, available) for line in candidate_lines]
+                candidate_lines = [_clip_to_budget(line, available) for line in candidate_lines]
                 candidate_entries = candidate_lines + rendered_entries
                 candidate_rendered = "\n".join(["Transcript:", *candidate_entries])
                 if len(candidate_rendered) <= budget:
                     rendered_entries = candidate_entries
             else:
-                smaller_lines = [_tail_clip(line, 20) for line in candidate_lines]
+                smaller_lines = [_clip_to_budget(line, 20) for line in candidate_lines]
                 smaller_entries = smaller_lines + rendered_entries
                 smaller_rendered = "\n".join(["Transcript:", *smaller_entries])
                 if len(smaller_rendered) <= budget:
@@ -374,7 +349,7 @@ class ContextManager:
         rendered = "\n".join(["Transcript:", *rendered_entries])
 
         if len(rendered) > budget and budget > 0:
-            rendered = _tail_clip(raw, budget)
+            rendered = _clip_to_budget(raw, budget)
 
         return SectionRender(
             raw=raw,
@@ -439,8 +414,7 @@ class ContextManager:
         return entries, details
 
     def _history_read_is_stale(self, item):
-        # 过期过滤依赖 read_file 结果里的 source_hash；缺失该字段时一律视为有效，
-        # 因此缓存读取、旧会话历史等没有 hash 的数据不会被拦下。
+        # 只有带 source_hash 的读取记录能核对版本。缺少该字段的旧会话记录会保留。
         if item.get("role") != "tool" or item.get("name") != "read_file":
             return False
         metadata = dict(item.get("metadata", {}) or {})
@@ -486,9 +460,9 @@ class ContextManager:
     def _render_history_item(self, item, line_limit):
         if item["role"] == "tool":
             prefix = f"[tool:{item['name']}] {json.dumps(item['args'], sort_keys=True)}"
-            content = _tail_clip(item["content"], max(20, line_limit))
+            content = _clip_to_budget(item["content"], max(20, line_limit))
             return [prefix, content]
-        return [f"[{item['role']}] {_tail_clip(item['content'], line_limit)}"]
+        return [f"[{item['role']}] {_clip_to_budget(item['content'], line_limit)}"]
 
     def _assemble_prompt(self, rendered):
         # 顺序是刻意设计的：稳定规则放前面，最新请求放最后。

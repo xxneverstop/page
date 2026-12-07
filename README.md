@@ -32,7 +32,7 @@ Page 是一个用 Python 实现的本地代码智能体 Agent Harness。它不�
 - `core/durability/` 保存会话并对账工具动作，`core/recovery/` 根据检查点恢复任务。
 - `core/observability/` 保存运行工件，`page/evaluation/` 提供分层评测。
 
-运行时的总览和每个模块的入口，见 [S1 代码阅读指南](docs/plans/2026-11-25-01-s1-code-reading-guide.md)。
+运行时的总览和每个模块的入口见 [Page 源码导览](docs/architecture.md)。
 
 Python 代码可从 `page` 导入公开接口，例如 `from page import Page`。
 

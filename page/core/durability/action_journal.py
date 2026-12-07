@@ -1,8 +1,6 @@
-"""Durable tool-action journal and deterministic resume reconciliation.
+"""在 Session 中记录有副作用的工具动作，并按工作区证据对账。
 
-The journal deliberately covers file mutations first.  It is not a general
-distributed transaction log and it never claims that arbitrary shell commands
-are safe to replay.
+写入、替换以文件前后版本判定。中断的 Shell 因副作用无法完整核对，需要人工复核。
 """
 
 from __future__ import annotations
@@ -12,7 +10,6 @@ import json
 from pathlib import Path
 
 from ..workspace import now
-
 
 JOURNAL_SCHEMA_VERSION = "action-journal-v1"
 PHASE_PLANNED = "planned"
@@ -25,7 +22,7 @@ FILE_MUTATION_TOOLS = {"write_file", "patch_file"}
 
 
 class InjectedCrash(RuntimeError):
-    """Raised only by explicit test/demo fault injection."""
+    """测试和恢复演示用于模拟进程中断的异常。"""
 
 
 def _digest_bytes(value):
@@ -139,6 +136,7 @@ class ActionJournal:
         return {"decision": "execute", "action_id": action_id, "record": record}
 
     def begin(self, name, args, task_state):
+        """执行前分别保存 planned 和 started 状态，记录可核对的文件条件。"""
         action_id = self.action_id(name, args)
         normalized_args = self.normalize_args(name, args)
         paths = self._paths(name, normalized_args)
@@ -172,6 +170,7 @@ class ActionJournal:
         return record
 
     def finish(self, record, tool_status, error_code=""):
+        """更新动作结果和执行后哈希，并写回 Session。"""
         paths = list(record.get("affected_paths", []))
         record["after_hashes"] = self._states(paths)
         record["error_code"] = str(error_code or "")
@@ -188,6 +187,7 @@ class ActionJournal:
         return record
 
     def reconcile_record(self, record, persist=False):
+        """原地更新单条动作判定，按调用方要求立即落盘或随整批保存。"""
         # 后置条件用的是“动作完成那一刻”的文件哈希。之后若有其他合法编辑
         # 改了同一文件，旧动作会匹配失败并被判 manual-review；S4 的规则是
         # 合法后续写入不应要求保留旧动作的哈希。
@@ -247,6 +247,7 @@ class ActionJournal:
         return record
 
     def reconcile_all(self, resume_status=""):
+        """将单条动作判定和检查点状态合并为 Session 的恢复决定。"""
         if self.state.get("schema_version") != JOURNAL_SCHEMA_VERSION:
             result = {
                 "mode": "guarded_resume",

@@ -1,7 +1,7 @@
-"""Provider-neutral native tool-calling data structures and adapters."""
+"""定义原生工具调用与反馈，转换各 Provider 的工具签名和返回值。"""
 
-from dataclasses import asdict, dataclass, field
 import json
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,8 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolObservation:
+    """使用模型给出的调用 ID 回传工具结果，包含失败结果。"""
+
     call_id: str
     name: str
     content: str
@@ -27,6 +29,8 @@ class ToolObservation:
 
 @dataclass
 class ModelResponse:
+    """模型回复及其后续请求所需的续接信息。"""
+
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     continuation: dict = field(default_factory=dict)
@@ -64,7 +68,7 @@ def classify_http_error(status_code):
 
 
 def parse_json_arguments(value):
-    """Normalize provider arguments to a JSON object."""
+    """将 Provider 参数转为字典，拒绝其他 JSON 值。"""
     if isinstance(value, dict):
         return dict(value)
     if not isinstance(value, str):

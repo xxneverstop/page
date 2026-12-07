@@ -1,4 +1,4 @@
-"""Session JSON persistence."""
+"""读写跨运行的 Session JSON。动作日志与检查点随 Session 一起保存。"""
 
 import json
 import tempfile
@@ -14,6 +14,7 @@ class SessionStore:
         return self.root / f"{session_id}.json"
 
     def save(self, session):
+        """先在目标目录写完整的临时文件，再替换旧 Session，避免留下半份 JSON。"""
         path = self.path(session["id"])
         with tempfile.NamedTemporaryFile(
             "w",

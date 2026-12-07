@@ -1,4 +1,4 @@
-"""Stable prompt prefix construction."""
+"""按工作区事实、工具定义和调用协议生成稳定的 Prompt 前缀。"""
 
 import hashlib
 import json
@@ -10,8 +10,8 @@ from ..workspace import now
 
 @dataclass
 class PromptPrefix:
-    # prefix 除了文本本身，还带一小份元数据，
-    # 这样 runtime 才能明确判断 prefix 是否可以复用。
+    """保存前缀正文及运行时判断能否复用该前缀所需的指纹。"""
+
     text: str
     hash: str
     workspace_fingerprint: str

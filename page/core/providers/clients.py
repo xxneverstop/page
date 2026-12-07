@@ -1,17 +1,16 @@
-"""模型后端适配层。
+"""通过统一的 complete 接口请求各模型后端。
 
-runtime 只关心一件事：给我一个 prompt，我拿回一段文本。
-不同 provider 在 HTTP 接口、响应结构、是否支持 prompt cache 上都有差异，
-这些差异都在这里被抹平成统一的 complete() 接口。
+适配器负责 HTTP、重试与响应解析。文本模式返回字符串，原生工具模式
+还返回调用、续接状态和用量。AgentLoop 据此决定下一步。
 """
 
 import json
 import time
-from datetime import datetime, timezone
-from http.client import RemoteDisconnected
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
+from http.client import RemoteDisconnected
 
 from .tool_calling import (
     ModelRequestError,
@@ -31,10 +30,9 @@ MAX_RETRY_AFTER_SECONDS = 60
 def retry_delay_seconds(exc, attempt):
     """返回这次失败后该等多少秒再重试；返回 None 表示不要再重试。
 
-    等待时间优先用服务端的 Retry-After（秒数或 HTTP 日期），没有就翻倍递增：
-    0.5 秒起，封顶 8 秒。服务端要求等超过 60 秒时直接放弃，不让一次请求卡太久。
-    只对“等一等能好”的错误返回等待时间：带状态码时必须是 5xx 或 429，
-    网络错误没有状态码，按可重试处理。
+    优先采用 Retry-After 给出的秒数或 HTTP 日期，缺失时每次增加 0.5 秒，
+    上界为 8 秒。服务端要求等待超过 60 秒时停止重试。
+    HTTP 429、5xx 和没有状态码的网络错误可重试。
     """
     status = getattr(exc, "code", None)
     if status is not None and classify_http_error(status) != "transient":
@@ -79,6 +77,8 @@ def _trace_http(callback, event, url, attempt, **payload):
 
 
 class FakeModelClient:
+    """依次返回预设结果，并留存收到的 Prompt，供离线验证使用。"""
+
     def __init__(self, outputs):
         self.outputs = list(outputs)
         self.prompts = []
@@ -95,6 +95,8 @@ class FakeModelClient:
 
 
 class OllamaModelClient:
+    """通过本地 Ollama 的生成接口发送文本 Prompt。"""
+
     supports_http_trace = True
 
     def __init__(self, model, host, temperature, top_p, timeout):
@@ -193,9 +195,8 @@ def _extract_openai_text(data):
     return ""
 
 
-def _extract_openai_text_from_sse(body_text):
-    last_response = None
-    deltas = []
+def _iter_sse_events(body_text):
+    # 部分兼容后端会在非流式请求中返回 SSE，提取逻辑沿用其 JSON 事件。
     for line in body_text.splitlines():
         line = line.strip()
         if not line.startswith("data:"):
@@ -204,9 +205,15 @@ def _extract_openai_text_from_sse(body_text):
         if not payload or payload == "[DONE]":
             continue
         try:
-            event = json.loads(payload)
+            yield json.loads(payload)
         except json.JSONDecodeError:
             continue
+
+
+def _extract_openai_text_from_sse(body_text):
+    last_response = None
+    deltas = []
+    for event in _iter_sse_events(body_text):
         event_type = event.get("type", "")
         if event_type == "response.output_text.delta":
             delta = event.get("delta")
@@ -244,19 +251,10 @@ def _extract_openai_text_from_sse(body_text):
 
 
 def _extract_openai_response_from_sse(body_text):
+    """提取 SSE 文本以及能提供工具调用和用量的响应对象。"""
     last_response = None
     deltas = []
-    for line in body_text.splitlines():
-        line = line.strip()
-        if not line.startswith("data:"):
-            continue
-        payload = line[len("data:"):].strip()
-        if not payload or payload == "[DONE]":
-            continue
-        try:
-            event = json.loads(payload)
-        except json.JSONDecodeError:
-            continue
+    for event in _iter_sse_events(body_text):
         response = event.get("response")
         if isinstance(response, dict):
             last_response = response
@@ -305,6 +303,8 @@ def _extract_usage_cache_details(data):
 
 
 class OpenAICompatibleModelClient:
+    """适配 Responses API，并保留服务端响应 ID 用于工具续接。"""
+
     supports_http_trace = True
 
     def __init__(self, model, base_url, api_key, temperature, timeout):
@@ -330,22 +330,7 @@ class OpenAICompatibleModelClient:
         continuation=None,
         trace_callback=None,
     ):
-        """向 OpenAI-compatible `/responses` 接口发起一次模型调用。
-
-        为什么存在：
-        runtime 不应该知道 HTTP 细节、SSE 细节、usage 字段长什么样，
-        更不应该自己去判断 prompt cache 参数要不要带。这个函数把这些后端
-        细节都包起来，对上层暴露统一的 `complete()` 行为。
-
-        输入 / 输出：
-        - 输入：完整 prompt、最大输出 token，以及可选的 prompt cache 参数
-        - 输出：模型最终文本；同时把 usage / cached_tokens 等元数据写进
-          `self.last_completion_metadata`
-
-        在 agent 链路里的位置：
-        它位于 `Pico.ask()` 的模型调用阶段，是稳定前缀缓存复用链路真正
-        落到 provider API 的地方。
-        """
+        """发送 Prompt 或待续接的工具结果，保存返回的用量和缓存数据。"""
         self.last_completion_metadata = {}
         native = tools is not None
         observations = list(observations or [])
@@ -357,6 +342,7 @@ class OpenAICompatibleModelClient:
             }
         ]
         if native and observations:
+            # 后端根据 previous_response_id 恢复对话，本次 input 只携带工具结果。
             request_input = [
                 {
                     "type": "function_call_output",
@@ -513,6 +499,8 @@ def _extract_anthropic_text(data):
 
 
 class AnthropicCompatibleModelClient:
+    """适配 Messages API，包括使用该接口的 DeepSeek 配置。"""
+
     supports_http_trace = True
 
     def __init__(self, model, base_url, api_key, temperature, timeout):
@@ -536,6 +524,7 @@ class AnthropicCompatibleModelClient:
         continuation=None,
         trace_callback=None,
     ):
+        """发送消息并保留原生工具续接需要的消息列表。"""
         # 为了保持统一接口，runtime 仍然会传缓存参数进来；
         # 这里只是显式丢弃，因为当前 Anthropic-compatible 路径没有接缓存复用。
         del prompt_cache_key, prompt_cache_retention
@@ -552,6 +541,7 @@ class AnthropicCompatibleModelClient:
                 }
             ]
         if native and observations:
+            # Messages API 需要前轮的 assistant 消息与本轮 tool_result 一起回传。
             messages.append(
                 {
                     "role": "user",

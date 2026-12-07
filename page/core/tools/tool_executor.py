@@ -1,15 +1,17 @@
-"""Structured tool execution for the agent runtime."""
+"""按序检查权限、参数与恢复记录，再执行工具并生成结构化反馈。"""
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
-from ..durability.action_journal import InjectedCrash
 from ..context import memory as memorylib
+from ..durability.action_journal import InjectedCrash
 from ..workspace import clip
 
 
 @dataclass(frozen=True)
 class ToolExecutionResult:
+    """给模型的结果正文，以及运行时用于记录状态和副作用的元数据。"""
+
     content: str
     metadata: dict
 
@@ -45,8 +47,9 @@ class ToolExecutor:
         self.agent = agent
 
     def execute(self, name, args):
+        """检查本次调用是否可执行；拒绝和恢复跳过也返回工具反馈。"""
         agent = self.agent
-        # Direct tool calls have no run to attach detailed progress to.
+        # API 直接调用工具时可能还没有 run，只有已有 run 才记录详细阶段。
         trace_detail = getattr(agent, "trace_detail", False) and agent.current_task_state is not None
         if agent.allowed_tools is not None and name not in agent.allowed_tools:
             return ToolExecutionResult(
@@ -136,41 +139,9 @@ class ToolExecutor:
 
         if agent.repeated_tool_call(name, args):
             if name == "read_file":
-                # 复用旧正文的前提是文件没变：上次读取时记的版本（source_hash）
-                # 必须等于文件现在的版本。否则这条记录会“正文旧、版本新”，
-                # 下一轮的过期过滤会把旧内容误判为仍然有效。
-                # 记录里没有版本号时无法确认，同样不复用。
-                previous = next(
-                    (
-                        dict(item.get("metadata", {}) or {})
-                        for item in reversed(agent.session.get("history", []))
-                        if item.get("role") == "tool" and item.get("name") == name and item.get("args") == args
-                    ),
-                    {},
-                )
-                cached = next(
-                    (
-                        str(item.get("content", ""))
-                        for item in reversed(agent.session.get("history", []))
-                        if item.get("role") == "tool" and item.get("name") == name and item.get("args") == args
-                    ),
-                    "",
-                )
-                source_hash = memorylib.file_freshness(args.get("path", ""), agent.root)
-                if cached and source_hash and previous.get("source_hash") == source_hash:
-                    return ToolExecutionResult(
-                        content=(
-                            "cached verified read; do not repeat the same read again. "
-                            "Use the result below and return a final answer.\n" + str(cached)
-                        ),
-                        metadata={
-                            **_metadata("ok", risk_level="low", read_only=True),
-                            "deduplicated_read": True,
-                            "recovery_action": "cached_read",
-                            "source_path": agent.memory.canonical_path(args.get("path", "")),
-                            "source_hash": source_hash,
-                        },
-                    )
+                cached_read = _cached_read(agent, args)
+                if cached_read is not None:
+                    return cached_read
             return ToolExecutionResult(
                 content=f"error: repeated identical tool call for {name}; choose a different tool or return a final answer",
                 metadata=_metadata(
@@ -182,7 +153,7 @@ class ToolExecutor:
             )
 
         if tool["risky"]:
-            # Log before approve() because asking the user can block here.
+            # 先记录申请再等待批准，交互阻塞期间也能看到正在等哪次调用。
             if trace_detail:
                 agent.emit_trace(
                     agent.current_task_state,
@@ -208,81 +179,120 @@ class ToolExecutor:
                     ),
                 )
 
-        before_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else {}
-        after_snapshot = before_snapshot
-        action_record = agent.action_journal.begin(name, args, agent.current_task_state) if journaled else None
-        try:
-            agent.maybe_inject_fault("before_tool_execution")
-            if trace_detail:
-                agent.emit_trace(agent.current_task_state, "tool_stage", {"name": name, "stage": "executing"})
-            content = clip(tool["run"](args))
-            after_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else before_snapshot
-            affected_paths, diff_summary = agent.diff_workspace_snapshots(before_snapshot, after_snapshot)
-            workspace_changed = bool(affected_paths)
-            tool_status = "ok"
-            tool_error_code = ""
-            if name == "run_shell":
-                match = re.search(r"exit_code:\s*(-?\d+)", content)
-                exit_code = int(match.group(1)) if match else 0
-                if exit_code != 0 and workspace_changed:
-                    tool_status = "partial_success"
-                    tool_error_code = "tool_partial_success"
-                elif exit_code != 0:
-                    tool_status = "error"
-                    tool_error_code = "tool_failed"
-            agent.maybe_inject_fault("after_tool_execution_before_commit")
-            if action_record is not None:
-                agent.action_journal.finish(action_record, tool_status, tool_error_code)
-            agent.update_memory_after_tool(name, args, content)
-            metadata = _metadata(
-                tool_status,
-                tool_error_code=tool_error_code,
-                risk_level="high" if tool["risky"] else "low",
-                read_only=not tool["risky"],
-                affected_paths=affected_paths,
-                workspace_changed=workspace_changed,
-                workspace_fingerprint=agent.workspace.fingerprint(),
-                diff_summary=diff_summary,
+        return _execute_approved(agent, name, args, tool, journaled, trace_detail)
+
+
+def _cached_read(agent, args):
+    """只在旧正文的 source_hash 仍与文件一致时复用最近一次同参读取。"""
+    previous = next(
+        (
+            item
+            for item in reversed(agent.session.get("history", []))
+            if item.get("role") == "tool" and item.get("name") == "read_file" and item.get("args") == args
+        ),
+        {},
+    )
+    metadata = dict(previous.get("metadata", {}) or {})
+    content = str(previous.get("content", ""))
+    path = args.get("path", "")
+    source_hash = memorylib.file_freshness(path, agent.root)
+    if not content or not source_hash or metadata.get("source_hash") != source_hash:
+        return None
+
+    return ToolExecutionResult(
+        content=(
+            "cached verified read; do not repeat the same read again. "
+            "Use the result below and return a final answer.\n" + content
+        ),
+        metadata={
+            **_metadata("ok", risk_level="low", read_only=True),
+            "deduplicated_read": True,
+            "recovery_action": "cached_read",
+            "source_path": agent.memory.canonical_path(path),
+            "source_hash": source_hash,
+        },
+    )
+
+def _execute_approved(agent, name, args, tool, journaled, trace_detail):
+    """记录动作意图、执行调用，再用前后快照判断实际副作用。"""
+    before_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else {}
+    after_snapshot = before_snapshot
+    # 先把动作意图保存，再进入执行阶段。begin 保存失败时由运行时收到异常。
+    action_record = agent.action_journal.begin(name, args, agent.current_task_state) if journaled else None
+    try:
+        agent.maybe_inject_fault("before_tool_execution")
+        if trace_detail:
+            agent.emit_trace(agent.current_task_state, "tool_stage", {"name": name, "stage": "executing"})
+        content = clip(tool["run"](args))
+        after_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else before_snapshot
+        affected_paths, diff_summary = agent.diff_workspace_snapshots(before_snapshot, after_snapshot)
+        workspace_changed = bool(affected_paths)
+        tool_status = "ok"
+        tool_error_code = ""
+        if name == "run_shell":
+            match = re.search(r"exit_code:\s*(-?\d+)", content)
+            exit_code = int(match.group(1)) if match else 0
+            # 命令失败后仍可能已写入文件，这部分副作用要保留给模型和审计记录。
+            if exit_code != 0 and workspace_changed:
+                tool_status = "partial_success"
+                tool_error_code = "tool_partial_success"
+            elif exit_code != 0:
+                tool_status = "error"
+                tool_error_code = "tool_failed"
+        agent.maybe_inject_fault("after_tool_execution_before_commit")
+        if action_record is not None:
+            agent.action_journal.finish(action_record, tool_status, tool_error_code)
+        agent.update_memory_after_tool(name, args, content)
+        metadata = _metadata(
+            tool_status,
+            tool_error_code=tool_error_code,
+            risk_level="high" if tool["risky"] else "low",
+            read_only=not tool["risky"],
+            affected_paths=affected_paths,
+            workspace_changed=workspace_changed,
+            workspace_fingerprint=agent.workspace.fingerprint(),
+            diff_summary=diff_summary,
+        )
+        if action_record is not None:
+            metadata.update(
+                {
+                    "action_id": action_record["action_id"],
+                    "action_phase": action_record["phase"],
+                    "recovery_action": action_record.get("recovery_decision", ""),
+                }
             )
-            if action_record is not None:
-                metadata.update(
-                    {
-                        "action_id": action_record["action_id"],
-                        "action_phase": action_record["phase"],
-                        "recovery_action": action_record.get("recovery_decision", ""),
-                    }
-                )
-            if name == "read_file":
-                metadata["source_path"] = agent.memory.canonical_path(args.get("path", ""))
-                metadata["source_hash"] = memorylib.file_freshness(args.get("path", ""), agent.root)
-            agent.record_process_note_for_tool(name, metadata)
-            return ToolExecutionResult(content=content, metadata=metadata)
-        except InjectedCrash:
-            raise
-        except Exception as exc:
-            after_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else before_snapshot
-            affected_paths, diff_summary = agent.diff_workspace_snapshots(before_snapshot, after_snapshot)
-            workspace_changed = bool(affected_paths)
-            security_event_type = "path_escape" if "path escapes workspace" in str(exc) else ""
-            metadata = _metadata(
-                "partial_success" if workspace_changed else "error",
-                tool_error_code="tool_partial_success" if workspace_changed else "tool_failed",
-                security_event_type=security_event_type,
-                risk_level="high" if tool["risky"] else "low",
-                read_only=not tool["risky"],
-                affected_paths=affected_paths,
-                workspace_changed=workspace_changed,
-                workspace_fingerprint=agent.workspace.fingerprint(),
-                diff_summary=diff_summary,
+        if name == "read_file":
+            metadata["source_path"] = agent.memory.canonical_path(args.get("path", ""))
+            metadata["source_hash"] = memorylib.file_freshness(args.get("path", ""), agent.root)
+        agent.record_process_note_for_tool(name, metadata)
+        return ToolExecutionResult(content=content, metadata=metadata)
+    except InjectedCrash:
+        # 故障演示要保留中断现场，供下一次恢复对账。
+        raise
+    except Exception as exc:
+        after_snapshot = agent.capture_workspace_snapshot() if tool["risky"] else before_snapshot
+        affected_paths, diff_summary = agent.diff_workspace_snapshots(before_snapshot, after_snapshot)
+        workspace_changed = bool(affected_paths)
+        security_event_type = "path_escape" if "path escapes workspace" in str(exc) else ""
+        metadata = _metadata(
+            "partial_success" if workspace_changed else "error",
+            tool_error_code="tool_partial_success" if workspace_changed else "tool_failed",
+            security_event_type=security_event_type,
+            risk_level="high" if tool["risky"] else "low",
+            read_only=not tool["risky"],
+            affected_paths=affected_paths,
+            workspace_changed=workspace_changed,
+            workspace_fingerprint=agent.workspace.fingerprint(),
+            diff_summary=diff_summary,
+        )
+        if action_record is not None:
+            agent.action_journal.finish(action_record, metadata["tool_status"], metadata["tool_error_code"])
+            metadata.update(
+                {
+                    "action_id": action_record["action_id"],
+                    "action_phase": action_record["phase"],
+                    "recovery_action": action_record.get("recovery_decision", ""),
+                }
             )
-            if action_record is not None:
-                agent.action_journal.finish(action_record, metadata["tool_status"], metadata["tool_error_code"])
-                metadata.update(
-                    {
-                        "action_id": action_record["action_id"],
-                        "action_phase": action_record["phase"],
-                        "recovery_action": action_record.get("recovery_decision", ""),
-                    }
-                )
-            agent.record_process_note_for_tool(name, metadata)
-            return ToolExecutionResult(content=f"error: tool {name} failed: {exc}", metadata=metadata)
+        agent.record_process_note_for_tool(name, metadata)
+        return ToolExecutionResult(content=f"error: tool {name} failed: {exc}", metadata=metadata)

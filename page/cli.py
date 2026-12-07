@@ -70,7 +70,7 @@ SECRET_ENV_NAMES_VAR = "PAGE_SECRET_ENV_NAMES"
 
 
 class _Spinner:
-    """Render a small terminal heartbeat while a synchronous agent turn is running."""
+    """在同步 ask 期间更新终端进度，仅在交互终端默认启用。"""
 
     _FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -278,23 +278,10 @@ def build_welcome(agent, model, host):
 
 
 def build_agent(args):
-    """根据 CLI 参数装配出一个可运行的 Page 实例。
+    """根据启动参数创建 Page，或从对应工作区的会话恢复。
 
-    为什么存在：
-    命令行参数只是字符串和开关，runtime 需要的是已经装配好的对象图：
-    model client、workspace snapshot、session store、secret 配置等。
-    这个函数负责把"启动参数"翻译成"agent 运行现场"。
-
-    输入 / 输出：
-    - 输入：`argparse` 解析后的 `args`
-    - 输出：一个新的 `Page`，或一个从旧 session 恢复出来的 `Page`
-
-    在 agent 链路里的位置：
-    它是整个程序启动链路里最靠近 runtime 的装配点。`main()` 先调它，
-    得到 agent 后，后面无论是 one-shot 还是 REPL 模式，都会落到 `ask()`。
+    先读取项目环境，再解析 Provider 配置和需要过滤的环境变量名单。
     """
-    # 这里是 CLI 到 runtime 的装配点：
-    # 先采集工作区快照和加载项目级环境，再整理 secret 名单、模型后端和 session。
     workspace = WorkspaceContext.build(args.cwd)
     load_project_env(workspace.repo_root)
     configured_secret_names = _configured_secret_names(args)
@@ -401,7 +388,6 @@ def _status_text(agent, model, host):
 
 def _sessions_text(agent):
     """列出当前 workspace 下所有可恢复的 session。"""
-    import os as _os
     sessions_dir = agent.root / ".page" / "sessions"
     if not sessions_dir.is_dir():
         return "(no saved sessions)"
@@ -442,20 +428,25 @@ def main(argv=None):
     print(build_welcome(agent, model=model, host=host))
 
     if args.prompt:
-        # one-shot 模式：只跑一次 ask，不进入 REPL 循环。
-        prompt = " ".join(args.prompt).strip()
-        if prompt:
-            print()
-            try:
-                print(_ask_with_progress(agent, prompt))
-            except RuntimeError as exc:
-                print(f"\033[31m✖ {exc}\033[0m", file=sys.stderr)
-                return 1
-        return 0
+        return _run_one_shot(agent, " ".join(args.prompt).strip())
+    return _run_interactive(agent, model, host)
 
+
+def _run_one_shot(agent, prompt):
+    """处理单次请求，发生 RuntimeError 时打印错误并以状态码 1 退出。"""
+    if prompt:
+        print()
+        try:
+            print(_ask_with_progress(agent, prompt))
+        except RuntimeError as exc:
+            print(f"\033[31m✖ {exc}\033[0m", file=sys.stderr)
+            return 1
+    return 0
+
+
+def _run_interactive(agent, model, host):
+    """复用同一个 Page，使命令和多轮请求共享会话与工作记忆。"""
     while True:
-        # 交互模式：每次读取一条用户输入，交给同一个 agent，
-        # 因此 session history 和 working memory 会跨轮延续。
         try:
             user_input = input(f"\npage[{model}]> ").strip()
         except (EOFError, KeyboardInterrupt):

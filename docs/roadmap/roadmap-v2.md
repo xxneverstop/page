@@ -111,6 +111,8 @@ uv run --locked python scripts/interview_demo.py --all
 
 分批迁移验证完成后，旧模块转发已移除。调用方可从 `page` 导入公开接口，内部实现位于 `page.core`。独立教学实现和学习草稿已归档。
 
+2026-12-06 完成一轮代码规整。当前源码从 [Page 源码导览](../architecture.md) 开始读，结构迁移与兼容性证据见 [代码规整与回归记录](../plans/2026-12-06-01-code-organization.md)。以下 S0B 目录记录该阶段的迁移目标。
+
 ```text
 page/                          # 仓库根
 ├── page/                      # Python 包

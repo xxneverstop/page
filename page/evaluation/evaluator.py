@@ -1,3 +1,8 @@
+"""从固定任务快照运行 Page，并用独立 Verifier 判断结果。
+
+任务执行与验收结果写入 Benchmark 工件，指标汇总与报告渲染由评测侧读取。
+"""
+
 import hashlib
 import json
 import locale as locale_module
